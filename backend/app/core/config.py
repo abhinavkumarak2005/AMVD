@@ -18,7 +18,14 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
-    SMTP_FROM_EMAIL: str = "noreply@pondyonline.com"
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "Arulmigu Manakula Vinayagar Devasthanam"
+
+    # OTP & Gmail Quota Settings
+    OTP_DAILY_LIMIT: int = 400
+    OTP_COOLDOWN_SECONDS: int = 40
+    OTP_PER_EMAIL_DAILY_LIMIT: int = 3
+    OTP_EXPIRY_MINUTES: int = 10
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

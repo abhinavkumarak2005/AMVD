@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from app.core.config import settings
 from app.core.database import db
 from app.core.scheduler import start_scheduler, stop_scheduler
-from app.api import donations
+from app.api import auth, donations
 from app.api.bookings import router as bookings_router
 from app.api.admin import router as admin_router
 from app.api.exemptions import router as exemptions_router
@@ -36,6 +36,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])
 app.include_router(bookings_router, prefix="/api/bookings", tags=["Bookings"])
 app.include_router(donations.router, prefix="/api/donations", tags=["donations"])
 app.include_router(exemptions_router, prefix="/api/exemptions", tags=["Exemptions"])

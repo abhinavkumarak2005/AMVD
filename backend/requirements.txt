@@ -1,6 +1,7 @@
 fastapi
 uvicorn
-pydantic
+pydantic[email]
+email-validator
 pydantic-settings
 asyncpg
 python-dotenv
@@ -12,4 +13,5 @@ aiosmtplib
 Jinja2
 supabase
 python-jose[cryptography]
+cryptography
 pytz

@@ -1,19 +1,64 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, Eye, EyeOff, Loader2, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react'
+import { X, Eye, EyeOff, Loader2, CheckCircle2, AlertCircle, ArrowLeft, Clock, RotateCcw } from 'lucide-react'
 import { useAuthStore } from '../../store'
 import { supabase } from '../../lib/supabaseClient'
 import { toast } from 'sonner'
 import logoGold from '../../assets/logo-gold.png'
 import { COUNTRY_PHONE_RULES, getPhoneRule, validatePhoneForCountry } from '../../lib/formatters'
 
+const API_BASE = import.meta.env.VITE_API_URL || ''
+
+function extractApiError(data, fallback) {
+  const detail = data?.detail
+  if (!detail) return { message: fallback }
+  if (typeof detail === 'string') return { message: detail }
+  if (Array.isArray(detail)) {
+    return { message: detail.map((d) => d.msg || String(d)).join(', ') }
+  }
+  if (typeof detail === 'object') {
+    return {
+      code: detail.code,
+      message: detail.message || fallback,
+      retry_after: detail.retry_after,
+      remaining_email_otps: detail.remaining_email_otps,
+    }
+  }
+  return { message: fallback }
+}
+
+function validateStrongPassword(password) {
+  if (!password || password.includes(' ')) {
+    return 'Password cannot contain any spaces'
+  }
+  if (password.length < 8) {
+    return 'Password must be at least 8 characters'
+  }
+  const hasLetter = /[a-zA-Z]/.test(password)
+  const hasNumber = /[0-9]/.test(password)
+  const hasSpecial = /[^a-zA-Z0-9]/.test(password)
+  if (!hasLetter || !hasNumber || !hasSpecial) {
+    return 'Password must include alphabets, numbers, and special characters'
+  }
+  return null
+}
+
 export default function AuthModal() {
   const { authModalOpen, authModalMode, closeAuthModal } = useAuthStore()
-  const [mode, setMode] = useState('login') // 'login' | 'signup' | 'otp' | 'forgot_password'
+  const [mode, setMode] = useState('login') // 'login' | 'signup' | 'otp' | 'forgot_password' | 'forgot_password_otp'
+  const [otpPurpose, setOtpPurpose] = useState('signup') // 'signup' | 'confirm'
   const [loading, setLoading] = useState(false)
+  const [resending, setResending] = useState(false)
   const [showPass, setShowPass] = useState(false)
   const [otp, setOtp] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+
+  // OTP Quota & Rate-Limit UI State
+  const [cooldownSeconds, setCooldownSeconds] = useState(0)
+  const [remainingEmailOtps, setRemainingEmailOtps] = useState(null)
+  const [dailyLimitReached, setDailyLimitReached] = useState(false)
+  const [otpBanner, setOtpBanner] = useState(null)
 
   // Form State
   const [countryIso, setCountryIso] = useState('IN')
@@ -31,18 +76,43 @@ export default function AuthModal() {
   const phoneRule = getPhoneRule(countryIso)
   const countryCode = phoneRule.code
 
-  // Sync mode from store
+  const refreshQuotaStatus = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/otp-quota-status`)
+      if (res.ok) {
+        const data = await res.json()
+        setDailyLimitReached(Boolean(data.daily_limit_reached))
+      }
+    } catch {}
+  }
+
+  // Sync mode from store and check daily OTP quota status
   useEffect(() => {
     if (authModalOpen) {
       setMode(authModalMode)
+      setOtpPurpose('signup')
       setOtp('')
+      setNewPassword('')
       setErrors({})
+      setOtpBanner(null)
+      setCooldownSeconds(0)
+      setRemainingEmailOtps(null)
       setPhoneCheckStatus(null)
       setPhoneCheckMsg('')
       setEmailCheckStatus(null)
       setEmailCheckMsg('')
+      refreshQuotaStatus()
     }
   }, [authModalOpen, authModalMode])
+
+  // Live 1-second cooldown countdown timer
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return
+    const timer = setInterval(() => {
+      setCooldownSeconds((s) => (s > 1 ? s - 1 : 0))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [cooldownSeconds])
 
   // Manage focus, Escape key, and background inertness while modal is open
   useEffect(() => {
@@ -193,55 +263,72 @@ export default function AuthModal() {
     return Object.keys(errs).length === 0
   }
 
+  const applyOtpErrorState = (parsed) => {
+    if (parsed.code === 'DAILY_OTP_LIMIT_REACHED') {
+      setDailyLimitReached(true)
+      setOtpBanner({ type: 'error', message: parsed.message })
+    } else if (parsed.code === 'OTP_COOLDOWN' && parsed.retry_after) {
+      setCooldownSeconds(Number(parsed.retry_after))
+      setOtpBanner({ type: 'warning', message: parsed.message })
+    } else if (parsed.code === 'EMAIL_OTP_LIMIT_REACHED') {
+      setRemainingEmailOtps(0)
+      setOtpBanner({ type: 'error', message: parsed.message })
+    } else if (parsed.message) {
+      setOtpBanner({ type: 'error', message: parsed.message })
+    }
+  }
+
   const handleSignUp = async (e) => {
     e.preventDefault()
+    if (dailyLimitReached) {
+      const msg = "Today's OTP limit (400) is over. Please sign in or try again tomorrow."
+      setOtpBanner({ type: 'error', message: msg })
+      return toast.error(msg)
+    }
     if (!validateForm()) {
       toast.error('Please fix the validation errors on screen')
       return
     }
 
     setLoading(true)
+    setOtpBanner(null)
     const fullPhoneNumber = `${countryCode} ${form.phone.trim()}`
     try {
-      const { data: checkData, error: checkError } = await supabase.rpc('check_user_exists', {
-        p_email: form.email.trim(),
-        p_phone: fullPhoneNumber,
+      const parsedAge = parseInt(form.age, 10)
+      const res = await fetch(`${API_BASE}/api/auth/signup/request-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_name: form.fullName.trim(),
+          age: parsedAge,
+          phone: fullPhoneNumber,
+          country_code: countryCode,
+          country_iso: countryIso,
+          email: form.email.trim(),
+          password: form.password,
+        }),
       })
 
-      if (!checkError && checkData) {
-        if (checkData.phone_exists) {
-          toast.error('Phone number already exists')
-          setErrors((prev) => ({ ...prev, phone: 'Phone number already registered' }))
-          setLoading(false)
-          return
-        }
-        if (checkData.email_exists) {
-          toast.error('Email already exists. Please log in.')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const parsed = extractApiError(data, 'Sign up failed')
+        applyOtpErrorState(parsed)
+        if (parsed.message.toLowerCase().includes('email already')) {
           setErrors((prev) => ({ ...prev, email: 'Email already registered. Please log in.' }))
-          setMode('login')
-          setLoading(false)
-          return
         }
+        if (parsed.message.toLowerCase().includes('mobile number already')) {
+          setErrors((prev) => ({ ...prev, phone: 'Mobile number already registered. Please log in.' }))
+        }
+        throw new Error(parsed.message)
       }
 
-      const parsedAge = parseInt(form.age, 10)
-      const { error } = await supabase.auth.signUp({
-        email: form.email.trim(),
-        password: form.password,
-        options: {
-          data: {
-            full_name: form.fullName.trim(),
-            age: parsedAge,
-            phone: fullPhoneNumber,
-            country_code: countryCode,
-            country_iso: countryIso,
-          },
-        },
-      })
-
-      if (error) throw error
-
-      toast.success('Verification code sent! Check your email.')
+      setCooldownSeconds(Number(data.cooldown_seconds || 40))
+      if (typeof data.remaining_email_otps === 'number') {
+        setRemainingEmailOtps(data.remaining_email_otps)
+      }
+      setOtpPurpose('signup')
+      setOtp('')
+      toast.success('Verification OTP sent to your email!')
       setMode('otp')
     } catch (err) {
       toast.error(err.message || 'Sign up failed')
@@ -252,17 +339,40 @@ export default function AuthModal() {
 
   const handleVerifyOtp = async (e) => {
     e.preventDefault()
+    if (otp.trim().length !== 6) {
+      return toast.error('Please enter the 6-digit verification code.')
+    }
     setLoading(true)
+    setOtpBanner(null)
     try {
-      const { error } = await supabase.auth.verifyOtp({
-        email: form.email.trim(),
-        token: otp.trim(),
-        type: 'signup',
+      const endpoint =
+        otpPurpose === 'confirm'
+          ? `${API_BASE}/api/auth/confirm/verify-otp`
+          : `${API_BASE}/api/auth/signup/verify-otp`
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: form.email.trim(),
+          otp: otp.trim(),
+        }),
       })
-      if (error) throw error
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const parsed = extractApiError(data, 'Verification failed. Please re-check the OTP.')
+        throw new Error(parsed.message)
+      }
+
+      const { error: loginErr } = await supabase.auth.signInWithPassword({
+        email: form.email.trim(),
+        password: form.password,
+      })
+      if (loginErr) throw loginErr
+
       toast.success('Email verified successfully! Welcome to the temple community.')
       closeAuthModal()
     } catch (err) {
+      setOtpBanner({ type: 'error', message: err.message || 'Verification failed.' })
       toast.error(err.message || 'Verification failed. Please re-check the OTP.')
     } finally {
       setLoading(false)
@@ -272,6 +382,7 @@ export default function AuthModal() {
   const handleLogin = async (e) => {
     e.preventDefault()
     setLoading(true)
+    setOtpBanner(null)
     try {
       const { error } = await supabase.auth.signInWithPassword({
         email: form.email.trim(),
@@ -280,8 +391,24 @@ export default function AuthModal() {
 
       if (error) {
         if (error.message.toLowerCase().includes('email not confirmed')) {
-          await supabase.auth.resend({ type: 'signup', email: form.email.trim() })
-          toast.info('Account unverified. We have sent a fresh OTP to your email!')
+          const confirmRes = await fetch(`${API_BASE}/api/auth/confirm/request-otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: form.email.trim() }),
+          })
+          const confirmData = await confirmRes.json().catch(() => ({}))
+          if (!confirmRes.ok) {
+            const parsed = extractApiError(confirmData, 'Unable to send confirmation OTP.')
+            applyOtpErrorState(parsed)
+            throw new Error(parsed.message)
+          }
+          setCooldownSeconds(Number(confirmData.cooldown_seconds || 40))
+          if (typeof confirmData.remaining_email_otps === 'number') {
+            setRemainingEmailOtps(confirmData.remaining_email_otps)
+          }
+          setOtpPurpose('confirm')
+          setOtp('')
+          toast.info('Account unverified. We sent a 6-digit OTP to your email!')
           setMode('otp')
           return
         }
@@ -298,22 +425,114 @@ export default function AuthModal() {
 
   const handleForgotPassword = async (e) => {
     e.preventDefault()
-    if (!form.email.trim()) {
+    if (dailyLimitReached) {
+      const msg = "Today's OTP limit (400) is over. Please try again tomorrow."
+      setOtpBanner({ type: 'error', message: msg })
+      return toast.error(msg)
+    }
+    const email = form.email.trim()
+    if (!email) {
       toast.error('Please enter your registered email address')
       return
     }
     setLoading(true)
+    setOtpBanner(null)
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(form.email.trim(), {
-        redirectTo: `${window.location.origin}/dashboard`,
+      const res = await fetch(`${API_BASE}/api/auth/forgot-password/request-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
       })
-      if (error) throw error
-      toast.success('Password reset instructions sent! Please check your email inbox & spam.')
-      setMode('login')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const parsed = extractApiError(data, 'Failed to send reset OTP')
+        applyOtpErrorState(parsed)
+        throw new Error(parsed.message)
+      }
+      setCooldownSeconds(Number(data.cooldown_seconds || 40))
+      if (typeof data.remaining_email_otps === 'number') {
+        setRemainingEmailOtps(data.remaining_email_otps)
+      }
+      setOtp('')
+      setNewPassword('')
+      toast.success('Password reset OTP sent! Please check your email.')
+      setMode('forgot_password_otp')
     } catch (err) {
-      toast.error(err.message || 'Failed to send password reset email')
+      toast.error(err.message || 'Failed to send password reset OTP')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleVerifyResetPassword = async (e) => {
+    e.preventDefault()
+    if (otp.trim().length !== 6) {
+      return toast.error('Please enter the 6-digit verification code.')
+    }
+    const pwErr = validateStrongPassword(newPassword)
+    if (pwErr) {
+      setErrors((prev) => ({ ...prev, newPassword: pwErr }))
+      return toast.error(pwErr)
+    }
+    setLoading(true)
+    setOtpBanner(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/forgot-password/verify-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: form.email.trim(),
+          otp: otp.trim(),
+          new_password: newPassword,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const parsed = extractApiError(data, 'Failed to reset password')
+        throw new Error(parsed.message)
+      }
+      toast.success('Password updated! Please log in with your new password.')
+      setOtp('')
+      setNewPassword('')
+      setOtpBanner(null)
+      setMode('login')
+    } catch (err) {
+      setOtpBanner({ type: 'error', message: err.message || 'Password reset failed.' })
+      toast.error(err.message || 'Password reset failed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleResendOtp = async (purposeOverride) => {
+    if (cooldownSeconds > 0 || remainingEmailOtps === 0 || dailyLimitReached) return
+    setResending(true)
+    setOtpBanner(null)
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/resend-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: form.email.trim(),
+          purpose: purposeOverride,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const parsed = extractApiError(data, 'Failed to resend OTP')
+        applyOtpErrorState(parsed)
+        throw new Error(parsed.message)
+      }
+      setCooldownSeconds(Number(data.cooldown_seconds || 40))
+      if (typeof data.remaining_email_otps === 'number') {
+        setRemainingEmailOtps(data.remaining_email_otps)
+      }
+      setOtpBanner({ type: 'info', message: 'A fresh verification OTP has been sent to your email.' })
+      toast.success('Fresh OTP sent to your email!')
+    } catch (err) {
+      toast.error(err.message || 'Could not resend OTP.')
+    } finally {
+      setResending(false)
     }
   }
 
@@ -355,6 +574,8 @@ export default function AuthModal() {
               <h1 id="auth-modal-title" className="font-serif text-2xl font-bold text-temple-brown">
                 {mode === 'otp'
                   ? 'Verify Your Email'
+                  : mode === 'forgot_password_otp'
+                  ? 'Enter Reset OTP'
                   : mode === 'signup'
                   ? 'Join the Devotee Community'
                   : mode === 'forgot_password'
@@ -363,15 +584,17 @@ export default function AuthModal() {
               </h1>
               <p className="text-xs text-temple-tan mt-1">
                 {mode === 'otp'
-                  ? 'Enter the 6-digit code sent to your email'
+                  ? 'Enter the 6-digit verification code sent from temple Gmail'
+                  : mode === 'forgot_password_otp'
+                  ? 'Enter the 6-digit OTP and choose a new password'
                   : mode === 'signup'
                   ? 'Create your account to book services and donate'
                   : mode === 'forgot_password'
-                  ? 'Enter your registered email address to receive a secure password reset link'
+                  ? 'Enter your registered email address to receive a 6-digit reset OTP'
                   : 'Log in to book services and make offerings'}
               </p>
 
-              {mode !== 'otp' && mode !== 'forgot_password' && (
+              {mode !== 'otp' && mode !== 'forgot_password' && mode !== 'forgot_password_otp' && (
                 <div className="flex mt-4 bg-black/5 rounded-xl p-1" role="tablist" aria-label="Authentication mode">
                   {['login', 'signup'].map((m) => (
                     <button
@@ -379,7 +602,7 @@ export default function AuthModal() {
                       type="button"
                       role="tab"
                       aria-selected={mode === m}
-                      onClick={() => { setMode(m); setErrors({}) }}
+                      onClick={() => { setMode(m); setErrors({}); setOtpBanner(null) }}
                       className={`flex-1 py-1.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
                         mode === m ? 'bg-white shadow-sm text-temple-brown' : 'text-temple-tan hover:text-temple-brown'
                       }`}
@@ -392,10 +615,39 @@ export default function AuthModal() {
             </div>
 
             {/* Body */}
-            <div className="p-6">
+            <div className="p-6 space-y-4">
+              {dailyLimitReached && mode !== 'login' && (
+                <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
+                  <div>
+                    <p className="font-bold">Daily OTP Limit Reached (400 / Day)</p>
+                    <p className="mt-0.5 leading-relaxed">
+                      Today&apos;s OTP limit is over. Please{' '}
+                      {mode === 'signup' ? 'sign in with an existing account or ' : ''}try again tomorrow.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {otpBanner && !(dailyLimitReached && otpBanner.message?.includes('400')) && (
+                <div
+                  role="status"
+                  className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                    otpBanner.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-800'
+                      : otpBanner.type === 'warning'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-green-50 border-green-200 text-green-800'
+                  }`}
+                >
+                  <AlertCircle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{otpBanner.message}</span>
+                </div>
+              )}
+
               {mode === 'otp' ? (
                 <form onSubmit={handleVerifyOtp} className="space-y-4">
-                  <div className="text-center py-2">
+                  <div className="text-center py-1">
                     <p className="text-sm text-apple-muted mb-4">
                       Code sent to <strong className="text-apple-ink">{form.email}</strong>
                     </p>
@@ -419,14 +671,128 @@ export default function AuthModal() {
                     </div>
                   </div>
                   <SubmitBtn loading={loading} label="Verify & Continue" />
-                  <div className="text-center mt-2 space-y-3">
+                  <div className="text-center mt-2 space-y-2.5">
+                    <div className="flex flex-col items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleResendOtp(otpPurpose)}
+                        disabled={resending || loading || cooldownSeconds > 0 || remainingEmailOtps === 0 || dailyLimitReached}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-temple-saffron hover:underline disabled:opacity-50 disabled:no-underline cursor-pointer"
+                      >
+                        {cooldownSeconds > 0 ? (
+                          <>
+                            <Clock size={12} aria-hidden="true" />
+                            <span>Resend OTP in {cooldownSeconds}s</span>
+                          </>
+                        ) : remainingEmailOtps === 0 ? (
+                          <span>Maximum 3 OTPs reached for today</span>
+                        ) : resending ? (
+                          <span>Sending fresh OTP...</span>
+                        ) : (
+                          <>
+                            <RotateCcw size={12} aria-hidden="true" />
+                            <span>Resend OTP</span>
+                          </>
+                        )}
+                      </button>
+                      {typeof remainingEmailOtps === 'number' && remainingEmailOtps > 0 && (
+                        <p className="text-[10px] text-apple-muted">
+                          {remainingEmailOtps} of 3 OTP resend/request allowance remaining for this email today
+                        </p>
+                      )}
+                    </div>
                     <p className="text-[10px] text-temple-tan leading-tight">
-                      Don&apos;t see the email? Please check your <strong>SPAM folder</strong>. <br />
-                      If you find it there, please mark it as &ldquo;Not Spam&rdquo; to help other devotees receive updates smoothly.
+                      Don&apos;t see the email? Check your <strong>Spam / Promotions</strong> folder and mark as &ldquo;Not Spam&rdquo;.
                     </p>
-                    <button type="button" onClick={() => setMode('signup')} className="text-temple-saffron text-sm font-medium hover:underline">
-                      Back to Sign Up
+                    <button
+                      type="button"
+                      onClick={() => { setOtpBanner(null); setMode(otpPurpose === 'confirm' ? 'login' : 'signup') }}
+                      className="text-temple-saffron text-xs font-medium hover:underline"
+                    >
+                      {otpPurpose === 'confirm' ? 'Back to Log In' : 'Back to Sign Up'}
                     </button>
+                  </div>
+                </form>
+              ) : mode === 'forgot_password_otp' ? (
+                <form onSubmit={handleVerifyResetPassword} className="space-y-4">
+                  <p className="text-xs text-apple-muted">
+                    Enter the 6-digit OTP sent to <strong className="text-apple-ink">{form.email}</strong>.
+                  </p>
+                  <div className="space-y-1">
+                    <label htmlFor="auth-reset-otp" className="text-xs font-semibold text-temple-brown block">
+                      6-Digit Reset OTP *
+                    </label>
+                    <input
+                      id="auth-reset-otp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      placeholder="000000"
+                      value={otp}
+                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                      required
+                      className="w-full px-3 py-2.5 rounded-xl border border-temple-gold/50 bg-white text-lg text-center tracking-[0.4em] font-mono focus:ring-2 focus:ring-temple-saffron/30 transition"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="auth-reset-new-password" className="text-xs font-semibold text-temple-brown block">
+                      New Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="auth-reset-new-password"
+                        type={showPass ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        placeholder="Min 8 chars, letters, numbers & special"
+                        value={newPassword}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value.replace(/\s/g, ''))
+                          if (errors.newPassword) setErrors((prev) => ({ ...prev, newPassword: null }))
+                        }}
+                        className="w-full pr-10 pl-3 py-2.5 rounded-xl border border-temple-gold/50 bg-white text-sm focus:ring-2 focus:ring-temple-saffron/30 transition"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((s) => !s)}
+                        aria-label={showPass ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPass}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-temple-tan hover:text-temple-brown"
+                      >
+                        {showPass ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    {errors.newPassword && (
+                      <p className="text-[11px] text-red-600 font-medium">{errors.newPassword}</p>
+                    )}
+                  </div>
+                  <SubmitBtn loading={loading} label="Reset Password" />
+                  <div className="text-center space-y-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleResendOtp('reset')}
+                      disabled={resending || loading || cooldownSeconds > 0 || remainingEmailOtps === 0 || dailyLimitReached}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-temple-saffron hover:underline disabled:opacity-50"
+                    >
+                      {cooldownSeconds > 0
+                        ? `Resend OTP in ${cooldownSeconds}s`
+                        : remainingEmailOtps === 0
+                        ? 'Maximum 3 OTPs reached for today'
+                        : resending
+                        ? 'Sending...'
+                        : 'Resend Reset OTP'}
+                    </button>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => { setOtpBanner(null); setMode('login') }}
+                        className="inline-flex items-center gap-1.5 text-xs text-temple-tan font-semibold hover:underline"
+                      >
+                        <ArrowLeft size={13} aria-hidden="true" /> Back to Log In
+                      </button>
+                    </div>
                   </div>
                 </form>
               ) : mode === 'forgot_password' ? (
@@ -447,11 +813,11 @@ export default function AuthModal() {
                       className="w-full px-3 py-2.5 rounded-xl border border-temple-gold/50 bg-white text-sm focus:ring-2 focus:ring-temple-saffron/30 focus:border-temple-saffron transition"
                     />
                   </div>
-                  <SubmitBtn loading={loading} label="Send Reset Link" />
+                  <SubmitBtn loading={loading} label="Send Reset OTP" />
                   <div className="text-center pt-2">
                     <button
                       type="button"
-                      onClick={() => setMode('login')}
+                      onClick={() => { setOtpBanner(null); setMode('login') }}
                       className="inline-flex items-center gap-1.5 text-xs text-temple-saffron font-semibold hover:underline"
                     >
                       <ArrowLeft size={13} aria-hidden="true" /> Back to Log In
