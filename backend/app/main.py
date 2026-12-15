@@ -10,6 +10,7 @@ from app.api.bookings import router as bookings_router
 from app.api.admin import router as admin_router
 from app.api.exemptions import router as exemptions_router
 from app.api.settings import router as settings_router
+from app.api.newsletter import router as newsletter_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -40,6 +41,7 @@ app.include_router(donations.router, prefix="/api/donations", tags=["donations"]
 app.include_router(exemptions_router, prefix="/api/exemptions", tags=["Exemptions"])
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(admin_router, prefix="/api/admin", tags=["Admin"])
+app.include_router(newsletter_router, prefix="/api/newsletter", tags=["Newsletter"])
 
 @app.get("/health")
 async def health_check():

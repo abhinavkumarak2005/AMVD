@@ -16,10 +16,13 @@ export default function NoticeBanner() {
           className="notice-banner"
         >
           <span className="font-semibold">{notice.title}:</span> <span>{notice.body}</span>
-          <button onClick={() => dismiss(notice.id)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center"
+          <button
+            type="button"
+            onClick={() => dismiss(notice.id)}
+            aria-label="Dismiss notice"
+            className="absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center"
           >
-            <X size={10} />
+            <X size={12} aria-hidden="true" />
           </button>
         </motion.div>
       ))}

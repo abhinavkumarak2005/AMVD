@@ -7,6 +7,7 @@ python-dotenv
 razorpay
 APScheduler
 reportlab
+openpyxl
 aiosmtplib
 Jinja2
 supabase

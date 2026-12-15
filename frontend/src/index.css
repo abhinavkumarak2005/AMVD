@@ -1,26 +1,168 @@
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400&family=Great+Vibes&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap');
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* ── Design Tokens (aligned with Apple/Linear light surface architecture) ── */
+:root {
+  color-scheme: light;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  --canvas: #fdf8f0;
+  --surface: #ffffff;
+  --surface-subtle: #faf7f2;
+  --surface-muted: #efe8db;
+  --surface-glass: rgba(255, 255, 255, 0.85);
+  --surface-blur: blur(18px) saturate(180%);
+  --ink: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #78716c;
+  --accent: #e8791a;
+  --accent-hover: #c96a12;
+  --accent-ink: #ffffff;
+  --temple-green: #4c5a26;
+  --temple-olive: #3a4222;
+  --temple-gold: #c99a3e;
+  --danger: #c81e1e;
+  --success: #0e7c59;
+
+  /* Hairline semi-transparent shadows with subtle warm temple gold depth */
+  --shadow-hairline: 0 0 0 1px rgba(158, 124, 74, 0.15), 0 1px 2px rgba(46, 36, 23, 0.04);
+  --shadow-card: 0 0 0 1px rgba(158, 124, 74, 0.14), 0 4px 12px rgba(46, 36, 23, 0.04), 0 12px 28px rgba(158, 124, 74, 0.07);
+  --shadow-card-hover: 0 0 0 1px rgba(201, 154, 62, 0.28), 0 6px 14px rgba(46, 36, 23, 0.06), 0 20px 42px rgba(158, 124, 74, 0.12);
+  --shadow-modal: 0 0 0 1px rgba(28, 25, 23, 0.08), 0 24px 64px rgba(28, 25, 23, 0.18);
+  --shadow-popover: 0 0 0 1px rgba(28, 25, 23, 0.08), 0 10px 28px rgba(28, 25, 23, 0.12);
+  --border-subtle: rgba(28, 25, 23, 0.08);
+  --border-input: rgba(28, 25, 23, 0.18);
+}
+
 /* ── Base ─────────────────────────────────────────────────── */
 @layer base {
   *, *::before, *::after { box-sizing: border-box; }
-  :root { scroll-behavior: smooth; }
+  :root {
+    scroll-behavior: smooth;
+    scroll-padding-top: 6rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      scroll-behavior: auto;
+    }
+  }
   body {
-    @apply text-temple-brown bg-temple-ivory;
-    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+    background-color: var(--canvas);
+    background-image:
+      radial-gradient(ellipse 85% 45% at 50% 0%, rgba(201, 154, 62, 0.18) 0%, transparent 70%),
+      radial-gradient(ellipse 65% 40% at 85% 32%, rgba(201, 154, 62, 0.11) 0%, transparent 65%),
+      radial-gradient(ellipse 70% 45% at 15% 68%, rgba(201, 154, 62, 0.12) 0%, transparent 70%),
+      linear-gradient(180deg, #fdf8f0 0%, #f9efe0 50%, #f4e4cb 100%);
+    color: var(--ink);
+    min-block-size: 100dvh;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   .font-serif { font-family: 'Playfair Display', Georgia, serif; }
   .font-script { font-family: 'Great Vibes', cursive; }
-  .font-display { font-family: -apple-system, 'Inter', sans-serif; }
+  .font-display { font-family: -apple-system, 'SF Pro Display', 'Inter', sans-serif; }
+}
+
+/* ── Optical Typography & Surface System ──────────────────── */
+@layer components {
+  .display-title {
+    letter-spacing: -0.025em;
+    line-height: 1.08;
+    font-optical-sizing: auto;
+  }
+
+  .section-title {
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+  }
+
+  .eyebrow {
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Unified frosted glass card surface shared by floating navbar & content boxes */
+  .floating-nav,
+  .surface-card {
+    background-color: var(--surface-glass);
+    backdrop-filter: var(--surface-blur);
+    -webkit-backdrop-filter: var(--surface-blur);
+    box-shadow: var(--shadow-card);
+  }
+
+  .surface-card-interactive {
+    transition:
+      transform 240ms var(--ease-out),
+      box-shadow 240ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .surface-card-interactive:hover {
+      transform: translateY(-3px);
+      box-shadow: var(--shadow-card-hover);
+    }
+  }
+
+  .surface-hairline {
+    background-color: var(--surface);
+    box-shadow: var(--shadow-hairline);
+  }
+
+  .surface-tile {
+    background-color: var(--surface-subtle);
+    box-shadow: var(--shadow-hairline);
+  }
+
+  /* Tactile button / pressable response */
+  .pressable {
+    transition:
+      transform 160ms var(--ease-out),
+      background-color 180ms ease,
+      box-shadow 200ms var(--ease-out),
+      opacity 180ms ease;
+  }
+
+  .pressable:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: scale(0.97);
+  }
+}
+
+/* Accessible focus rings */
+:where(a:any-link, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Crisp form control */
+input.field-control,
+select.field-control,
+textarea.field-control {
+  font-size: max(1rem, 0.875rem);
+  min-block-size: 42px;
+  border: 1px solid var(--border-input);
+  background-color: var(--surface);
+  color: var(--ink);
+}
+
+@media (pointer: coarse) {
+  input.field-control,
+  select.field-control {
+    min-block-size: 46px;
+  }
 }
 
 /* ── Components ───────────────────────────────────────────── */
 @layer components {
-
-  /* ── Buttons ─────────────────────────────────────── */
   .apple-button {
     @apply inline-flex items-center justify-center px-4 py-2 rounded-lg font-medium text-white bg-gray-900 hover:bg-black transition-all active:scale-[0.98];
   }
@@ -29,17 +171,16 @@
   }
   .btn-bounce {
     @apply transition-all duration-150;
-    will-change: transform;
   }
-  .btn-bounce:hover  { transform: translateY(-2px); }
+  .btn-bounce:hover  { transform: translateY(-1.5px); }
   .btn-bounce:active { transform: scale(0.97); }
 
   /* ── Shadows ─────────────────────────────────────── */
-  .shadow-sacred    { box-shadow: 0 0 32px 8px rgba(201, 154, 62, 0.22), 0 8px 32px rgba(0,0,0,0.10); }
-  .shadow-card-lift { box-shadow: 0 4px 24px rgba(58, 66, 34, 0.06), 0 1px 4px rgba(0,0,0,0.04); }
-  .shadow-glowing-orange { box-shadow: 0 4px 20px rgba(232, 121, 26, 0.35); }
-  .shadow-glowing-green  { box-shadow: 0 4px 20px rgba(76, 90, 38, 0.35); }
-  .shadow-apple-modal    { box-shadow: 0 20px 60px rgba(0,0,0,0.14), 0 4px 12px rgba(0,0,0,0.06); }
+  .shadow-sacred    { box-shadow: 0 0 32px 8px rgba(201, 154, 62, 0.18), 0 8px 32px rgba(0,0,0,0.08); }
+  .shadow-card-lift { box-shadow: var(--shadow-card); }
+  .shadow-glowing-orange { box-shadow: 0 4px 16px rgba(232, 121, 26, 0.28); }
+  .shadow-glowing-green  { box-shadow: 0 4px 16px rgba(76, 90, 38, 0.28); }
+  .shadow-apple-modal    { box-shadow: var(--shadow-modal); }
 
   /* ── Temple slot timer ───────────────────────────── */
   .slot-timer {
@@ -56,31 +197,91 @@
            bg-gradient-to-r from-temple-olive via-[#4C5A26] to-temple-olive overflow-hidden;
   }
 
-  /* ── Filigree border ─────────────────────────────── */
-  .filigree-border { position: relative; }
-  .filigree-border::before {
-    content: '';
-    position: absolute; inset: 0;
-    border-radius: inherit;
-    background: linear-gradient(135deg, rgba(201,154,62,0.5) 0%, transparent 50%, rgba(201,154,62,0.5) 100%);
-    pointer-events: none;
-  }
-
   /* ── Mandala glow ────────────────────────────────── */
   .bg-mandala-glow {
-    background: radial-gradient(ellipse at center, rgba(201,154,62,0.18) 0%, rgba(232,121,26,0.06) 45%, transparent 70%);
+    background: radial-gradient(ellipse at center, rgba(201,154,62,0.22) 0%, rgba(232,121,26,0.07) 45%, transparent 70%);
   }
 
   /* ── Auth Modal ──────────────────────────────────── */
   .modal-overlay {
-    @apply fixed inset-0 z-50 flex items-center justify-center p-4;
-    background: rgba(0, 0, 0, 0.5);
+    @apply fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto;
+    background: rgba(10, 14, 23, 0.42);
     backdrop-filter: blur(4px);
+    overscroll-behavior: contain;
   }
   .modal-panel {
-    @apply w-full max-w-md rounded-3xl overflow-hidden;
-    background: white;
-    box-shadow: 0 24px 80px rgba(0,0,0,0.20), 0 4px 16px rgba(0,0,0,0.08);
+    @apply w-full max-w-md rounded-[24px] overflow-hidden my-auto max-h-[92dvh] overflow-y-auto;
+    background: var(--surface);
+    box-shadow: var(--shadow-modal);
+    overscroll-behavior: contain;
+  }
+
+  /* Prevent underlying page scrolling when a native modal <dialog> is open */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(10, 14, 23, 0.45);
+    backdrop-filter: blur(4px);
+  }
+
+  /* Integrated full-width booking calendar inside .surface-tile */
+  .booking-datepicker .react-datepicker {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+  }
+  .booking-datepicker .react-datepicker__month-container {
+    width: 100%;
+    float: none;
+  }
+  .booking-datepicker .react-datepicker__header {
+    background: transparent;
+    border-bottom: 1px solid var(--border-subtle);
+    padding-top: 0.35rem;
+    padding-bottom: 0.5rem;
+  }
+  .booking-datepicker .react-datepicker__current-month {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 0.35rem;
+  }
+  .booking-datepicker .react-datepicker__day-names,
+  .booking-datepicker .react-datepicker__week {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+  .booking-datepicker .react-datepicker__day-name,
+  .booking-datepicker .react-datepicker__day {
+    width: auto;
+    margin: 0.125rem;
+    padding: 0.22rem 0;
+    line-height: 1.25;
+    border-radius: 0.625rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .booking-datepicker .react-datepicker__day-name {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  .booking-datepicker .react-datepicker__day--selected,
+  .booking-datepicker .react-datepicker__day--selected:hover {
+    background-color: var(--accent);
+    color: #fff;
+  }
+  .booking-datepicker .react-datepicker__day--keyboard-selected {
+    background-color: rgba(232, 121, 26, 0.14);
+    color: var(--ink);
+  }
+  .booking-datepicker .react-datepicker__navigation {
+    top: 0.45rem;
   }
 
   /* ── Apple Dashboard Sidebar ─────────────────────── */
@@ -114,11 +315,56 @@
   .apple-badge-red    { @apply bg-red-100 text-red-800; }
 }
 
+/* ── Reduced Motion / Transparency / Contrast / Forced Colors ── */
+@media (prefers-reduced-motion: reduce) {
+  .pressable,
+  .surface-card-interactive,
+  .btn-bounce {
+    transition: opacity 180ms ease !important;
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .floating-nav,
+  .surface-card {
+    background-color: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .modal-overlay,
+  dialog::backdrop {
+    background-color: rgba(10, 14, 23, 0.75);
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: rgba(28, 25, 23, 0.35);
+    --border-input: rgba(28, 25, 23, 0.7);
+  }
+  .surface-card,
+  .surface-hairline,
+  .surface-tile,
+  .floating-nav {
+    border: 1.5px solid var(--border-subtle);
+  }
+}
+
+@media (forced-colors: active) {
+  .surface-card,
+  .surface-hairline,
+  .surface-tile,
+  .floating-nav,
+  .modal-panel {
+    border: 1px solid CanvasText;
+  }
+}
+
 /* ── Utilities ─────────────────────────────────────────────── */
 @layer utilities {
   .text-balance { text-wrap: balance; }
-
-  /* Mobile scrollbar hide */
   .no-scrollbar::-webkit-scrollbar { display: none; }
   .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 }

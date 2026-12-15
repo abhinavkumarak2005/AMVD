@@ -499,12 +499,13 @@ function ReceiptsPage() {
                 <p className="text-xs text-apple-muted">{item.type} • ₹{item.amount_rupees} • {new Date(item.created_at).toLocaleDateString()}</p>
               </div>
             </div>
-            <button 
+            <button
+              type="button"
               onClick={() => handleDownload(item)}
+              aria-label={`Download PDF receipt ${item.reference}`}
               className="p-2 bg-white border border-gray-200 rounded-lg text-temple-saffron hover:bg-temple-saffron hover:text-white hover:border-temple-saffron transition-all shadow-sm"
-              title="Download PDF"
             >
-              <Download size={18} />
+              <Download size={18} aria-hidden="true" />
             </button>
           </div>
         ))}
@@ -519,6 +520,7 @@ function SettingsPage() {
   
   const [form, setForm] = useState({
     fullName: profile?.full_name || user?.user_metadata?.full_name || '',
+    age: profile?.age ?? user?.user_metadata?.age ?? '',
     phone: profile?.phone || user?.user_metadata?.phone || ''
   })
 
@@ -527,6 +529,7 @@ function SettingsPage() {
     if (profile || user) {
       setForm({
         fullName: profile?.full_name || user?.user_metadata?.full_name || '',
+        age: profile?.age ?? user?.user_metadata?.age ?? '',
         phone: profile?.phone || user?.user_metadata?.phone || ''
       })
     }
@@ -534,18 +537,23 @@ function SettingsPage() {
 
   const handleSave = async (e) => {
     e.preventDefault()
+    const rawAge = String(form.age ?? '').trim()
+    const parsedAge = rawAge ? parseInt(rawAge, 10) : null
+    if (rawAge && (!Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 110)) {
+      return toast.error('Please enter a valid age between 1 and 110')
+    }
     setLoading(true)
     try {
       // 1. Update Auth metadata
       const { error: authErr } = await supabase.auth.updateUser({
-        data: { full_name: form.fullName, phone: form.phone }
+        data: { full_name: form.fullName, age: parsedAge, phone: form.phone }
       })
       if (authErr) throw authErr
 
       // 2. Update public users table
       const { error: dbErr } = await supabase
         .from('users')
-        .update({ full_name: form.fullName, phone: form.phone, updated_at: new Date().toISOString() })
+        .update({ full_name: form.fullName, age: parsedAge, phone: form.phone, updated_at: new Date().toISOString() })
         .eq('id', user.id)
       
       if (dbErr) throw dbErr
@@ -565,10 +573,18 @@ function SettingsPage() {
       <form onSubmit={handleSave} className="apple-card space-y-4">
         <h3 className="text-sm font-semibold text-apple-ink">Profile Information</h3>
         
-        <div>
-          <label className="text-xs text-apple-muted">Full Name</label>
-          <input className="w-full mt-1 px-3 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-apple-ink focus:ring-2 focus:ring-temple-saffron/30" 
-            value={form.fullName} onChange={e => setForm({...form, fullName: e.target.value})} required />
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+          <div className="sm:col-span-8">
+            <label htmlFor="settings-full-name" className="text-xs text-apple-muted">Full Name</label>
+            <input id="settings-full-name" className="w-full mt-1 px-3 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-apple-ink focus:ring-2 focus:ring-temple-saffron/30" 
+              value={form.fullName} onChange={e => setForm({...form, fullName: e.target.value})} required />
+          </div>
+          <div className="sm:col-span-4">
+            <label htmlFor="settings-age" className="text-xs text-apple-muted">Age</label>
+            <input id="settings-age" type="number" inputMode="numeric" min={1} max={110} placeholder="Age"
+              className="w-full mt-1 px-3 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-apple-ink focus:ring-2 focus:ring-temple-saffron/30" 
+              value={form.age} onChange={e => setForm({...form, age: e.target.value.replace(/\D/g, '').slice(0, 3)})} />
+          </div>
         </div>
         
         <div>

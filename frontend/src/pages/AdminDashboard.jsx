@@ -4,7 +4,7 @@ import { motion } from 'framer-motion'
 import {
   LayoutDashboard, CalendarCheck, Settings2, Users, Bell,
   FileBarChart2, CalendarRange, LogOut, ShieldCheck,
-  TrendingUp, IndianRupee, Clock, Home, Shield, HeartHandshake, FileClock, Settings
+  TrendingUp, IndianRupee, Clock, Home, Shield, HeartHandshake, FileClock, Settings, AlertCircle
 } from 'lucide-react'
 import { useAuthStore } from '../store'
 import logoGold from '../assets/logo-gold.png'
@@ -94,6 +94,10 @@ function AdminOverview() {
       const res = await fetch(url.toString(), {
         headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
       })
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('admin:session-expired'))
+        return
+      }
       if (!res.ok) throw new Error("Failed to fetch dashboard")
       const d = await res.json()
       setData(d)
@@ -234,34 +238,143 @@ export default function AdminDashboard() {
   const navigate = useNavigate()
   const [perms, setPerms] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [sessionExpired, setSessionExpired] = useState(false)
 
   useEffect(() => {
-    async function fetchPerms() {
+    let active = true
+
+    async function verifyAndFetchPerms(showLoader = true) {
+      if (showLoader && active) setLoading(true)
       try {
-        const { data: session } = await supabase.auth.getSession()
-        const res = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/my_permissions`, {
-          headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
+        let { data: { session } } = await supabase.auth.getSession()
+        if (!session?.access_token || (session.expires_at && session.expires_at * 1000 < Date.now() + 10000)) {
+          const { data: refreshed } = await supabase.auth.refreshSession()
+          session = refreshed?.session ?? null
+        }
+
+        if (!session?.access_token) {
+          if (active) {
+            setSessionExpired(true)
+            setPerms({})
+          }
+          return
+        }
+
+        let res = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/my_permissions`, {
+          headers: { Authorization: `Bearer ${session.access_token}` }
         })
+
+        if (res.status === 401) {
+          const { data: refreshed } = await supabase.auth.refreshSession()
+          const nextToken = refreshed?.session?.access_token
+          if (nextToken) {
+            res = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/my_permissions`, {
+              headers: { Authorization: `Bearer ${nextToken}` }
+            })
+          }
+        }
+
+        if (res.status === 401) {
+          if (active) {
+            setSessionExpired(true)
+            setPerms({})
+          }
+          return
+        }
+
         if (res.ok) {
           const data = await res.json()
-          setPerms(data)
+          if (active) {
+            setSessionExpired(false)
+            setPerms(data)
+          }
         } else {
-          setPerms({})
+          if (active) setPerms({})
         }
       } catch (e) {
-        setPerms({})
+        if (active) setPerms({})
       } finally {
-        setLoading(false)
+        if (active) setLoading(false)
       }
     }
-    fetchPerms()
+
+    verifyAndFetchPerms(true)
+
+    const onExpired = () => {
+      if (active) setSessionExpired(true)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        verifyAndFetchPerms(false)
+      }
+    }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT' && active) {
+        setSessionExpired(true)
+      }
+    })
+
+    window.addEventListener('admin:session-expired', onExpired)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      active = false
+      subscription?.unsubscribe()
+      window.removeEventListener('admin:session-expired', onExpired)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
+
+  const handleRelogin = async () => {
+    await signOut()
+    navigate('/admin/login')
+  }
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center bg-apple-bg"><Loader2 className="animate-spin text-temple-saffron" /></div>
   }
 
+  if (sessionExpired) {
+    return (
+      <div className="min-h-screen bg-apple-bg font-display flex flex-col">
+        <header className="h-14 bg-white border-b border-gray-200 flex items-center px-4 sm:px-6 gap-3 sticky top-0 z-20">
+          <img src={logoGold} alt="Temple" className="w-7 h-7 object-contain" />
+          <span className="font-bold text-sm text-apple-ink">Arulmigu Manakula Vinayagar — Admin CMS</span>
+        </header>
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="apple-card max-w-md w-full p-7 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-temple-saffron">
+              <AlertCircle size={24} aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-bold text-apple-ink">Admin Session Expired</h1>
+              <p className="text-sm text-apple-muted leading-relaxed">
+                Your admin login session has expired for security. Please log in again to view bookings, services, and reports.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2 justify-center">
+              <button
+                type="button"
+                onClick={handleRelogin}
+                className="apple-button py-2.5 px-6 text-sm font-semibold cursor-pointer"
+              >
+                Log In Again
+              </button>
+              <a
+                href="/"
+                className="apple-button-secondary py-2.5 px-5 text-sm font-semibold"
+              >
+                Back to Home
+              </a>
+            </div>
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   const hasPerm = (p) => perms?.all || perms?.[p]
+  const hasAnySectionPerm = perms?.all || ADMIN_NAV.some((n) => n.perm !== 'any' && perms?.[n.perm])
 
   return (
     <div className="min-h-screen bg-apple-bg font-display">
@@ -277,6 +390,26 @@ export default function AdminDashboard() {
       <div className="flex h-[calc(100vh-56px)]">
         <AdminSidebar profile={profile} perms={perms} onSignOut={async () => { await signOut(); navigate('/admin/login') }} />
         <main className="flex-1 overflow-y-auto p-6">
+          {!hasAnySectionPerm && (
+            <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-amber-900">
+                <AlertCircle size={18} className="text-temple-saffron shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="text-xs sm:text-sm">
+                  <p className="font-bold">Admin Session or Permissions Unavailable</p>
+                  <p className="text-amber-800 mt-0.5">
+                    Your session may have expired or permissions could not be loaded. Please log in again to restore full CMS access.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRelogin}
+                className="apple-button py-2 px-4 text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                Log In Again
+              </button>
+            </div>
+          )}
           <Routes>
             <Route index element={<AdminOverview />} />
             {hasPerm('manage_bookings') && <Route path="bookings" element={<BookingsManager />} />}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Loader2 } from 'lucide-react'
 import { supabase } from '../../lib/supabaseClient'
@@ -8,6 +8,15 @@ export default function ExemptionModal({ isOpen, onClose, entity, type, onSucces
   const [pan, setPan] = useState('')
   const [address, setAddress] = useState('')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose])
 
   if (!isOpen || !entity) return null
 
@@ -53,12 +62,20 @@ export default function ExemptionModal({ isOpen, onClose, entity, type, onSucces
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} 
           className="absolute inset-0 bg-apple-ink/20 backdrop-blur-sm" onClick={onClose} 
         />
-        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
+        <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="exemption-modal-title"
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.95 }}
           className="relative bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
         >
           <div className="flex items-center justify-between p-5 border-b border-gray-100">
-            <h3 className="font-display font-semibold text-apple-ink text-lg">Request 80G Exemption</h3>
-            <button onClick={onClose} className="p-1 rounded-full hover:bg-gray-100 text-apple-muted transition-colors"><X size={20} /></button>
+            <h2 id="exemption-modal-title" className="font-display font-semibold text-apple-ink text-lg">Request 80G Exemption</h2>
+            <button type="button" onClick={onClose} aria-label="Close modal" className="p-1 rounded-full hover:bg-gray-100 text-apple-muted transition-colors">
+              <X size={20} aria-hidden="true" />
+            </button>
           </div>
           
           <form onSubmit={handleSubmit} className="p-5 space-y-4">
@@ -67,8 +84,9 @@ export default function ExemptionModal({ isOpen, onClose, entity, type, onSucces
             </p>
             
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-apple-ink uppercase tracking-wider">PAN Number</label>
-              <input 
+              <label htmlFor="exemption-pan" className="text-xs font-semibold text-apple-ink uppercase tracking-wider">PAN Number</label>
+              <input
+                id="exemption-pan"
                 type="text" 
                 required
                 value={pan}
@@ -81,8 +99,9 @@ export default function ExemptionModal({ isOpen, onClose, entity, type, onSucces
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-apple-ink uppercase tracking-wider">Full Address</label>
-              <textarea 
+              <label htmlFor="exemption-address" className="text-xs font-semibold text-apple-ink uppercase tracking-wider">Full Address</label>
+              <textarea
+                id="exemption-address"
                 required
                 value={address}
                 onChange={e => setAddress(e.target.value)}

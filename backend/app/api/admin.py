@@ -1,12 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Optional, Any
 from asyncpg import Connection
 from app.core.database import get_db
 from app.core.audit import log_audit, compute_diff
 from app.core.auth import get_current_admin, get_current_super_admin, require_permission, get_user_permissions, get_current_user, supabase_admin
 from app.services.email_service import send_email
+from app.services.pdf_generator import generate_report_pdf
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
+import io
 import json
+import os
+import re
 from datetime import datetime
 import pytz
 
@@ -21,7 +29,7 @@ async def get_my_permissions(user_id: str = Depends(get_current_user), db: Conne
 
 @router.get("/bookings")
 async def get_bookings(
-    db: Connection = Depends(get_db), 
+    db: Connection = Depends(get_db),
     admin_id: str = Depends(get_current_admin),
     status: Optional[str] = None,
     start_date: Optional[str] = None,
@@ -29,20 +37,39 @@ async def get_bookings(
     phone: Optional[str] = None
 ):
     query = """
-        SELECT b.id, b.date, b.session, b.status, b.reference, b.amount_rupees,
-               b.created_at::text, 
+        SELECT b.id::text, b.date::text, b.session, b.status::text, b.reference,
+               b.amount_rupees, b.num_persons, b.rejection_reason, b.admin_notes,
+               b.hold_id::text, b.created_at::text,
                (SELECT razorpay_order_id FROM payments WHERE booking_id = b.id ORDER BY created_at DESC LIMIT 1) as razorpay_order_id,
                (SELECT razorpay_payment_id FROM payments WHERE booking_id = b.id ORDER BY created_at DESC LIMIT 1) as razorpay_payment_id,
-               s.name as service_name,
-               u.full_name as user_name, u.email as user_email, u.phone as user_phone
+               (SELECT method FROM payments WHERE booking_id = b.id ORDER BY created_at DESC LIMIT 1) as payment_method,
+               s.name as service_name, s.category as service_category,
+               u.full_name as user_name, u.email as user_email, u.phone as user_phone,
+               COALESCE(
+                   (
+                       SELECT json_agg(
+                           json_build_object(
+                               'full_name', bp.full_name,
+                               'age', bp.age,
+                               'relation', bp.relation,
+                               'phone', bp.phone,
+                               'email', bp.email
+                           )
+                           ORDER BY bp.sort_order
+                       )
+                       FROM booking_persons bp
+                       WHERE bp.booking_id = b.id
+                   ),
+                   '[]'::json
+               ) as persons
         FROM bookings b
-        JOIN services s ON b.service_id = s.id
-        JOIN users u ON b.user_id = u.id
+        LEFT JOIN services s ON b.service_id = s.id
+        LEFT JOIN users u ON b.user_id = u.id
         WHERE 1=1
     """
     args = []
     idx = 1
-    
+
     if start_date and end_date:
         ist = pytz.timezone('Asia/Kolkata')
         dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0)
@@ -50,24 +77,38 @@ async def get_bookings(
         query += f" AND b.created_at >= ${idx} AND b.created_at <= ${idx+1}"
         args.extend([dt_start, dt_end])
         idx += 2
-        
+
     if phone:
-        query += f" AND u.phone ILIKE ${idx}"
-        args.append(f"%{phone}%")
-        idx += 1
-        
+        clean_digits = re.sub(r"\D", "", phone)
+        if clean_digits:
+            query += f" AND (u.phone ILIKE ${idx} OR REGEXP_REPLACE(COALESCE(u.phone, ''), '[^0-9]', '', 'g') ILIKE ${idx+1} OR EXISTS (SELECT 1 FROM booking_persons bp2 WHERE bp2.booking_id = b.id AND bp2.phone ILIKE ${idx}))"
+            args.extend([f"%{phone.strip()}%", f"%{clean_digits}%"])
+            idx += 2
+        else:
+            query += f" AND u.phone ILIKE ${idx}"
+            args.append(f"%{phone.strip()}%")
+            idx += 1
+
     if status:
         query += f" AND b.status = ${idx}"
         args.append(status)
         idx += 1
-        
+
     query += " ORDER BY b.created_at DESC"
-    
+
     # Auto-cancel old pending bookings
     await db.execute("UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment' AND created_at < NOW() - INTERVAL '15 minutes'")
-    
+
     records = await db.fetch(query, *args)
-    return [dict(r) for r in records]
+    results = []
+    for r in records:
+        row = dict(r)
+        if isinstance(row.get("persons"), str):
+            row["persons"] = json.loads(row["persons"])
+        elif row.get("persons") is None:
+            row["persons"] = []
+        results.append(row)
+    return results
 
 class BookingStatusUpdate(BaseModel):
     status: str
@@ -321,6 +362,32 @@ async def get_users(db: Connection = Depends(get_db), admin_id: str = Depends(re
 @router.get("/users/check-email")
 async def check_email_availability(email: str, db: Connection = Depends(get_db)):
     exists = await db.fetchval("SELECT 1 FROM users WHERE LOWER(email) = LOWER($1)", email.strip())
+    return {"available": not bool(exists), "exists": bool(exists)}
+
+@router.get("/users/check-phone")
+async def check_phone_availability(phone: str, country_code: Optional[str] = None, db: Connection = Depends(get_db)):
+    normalized = phone.strip()
+    full_digits = re.sub(r"\D", "", normalized)
+    national_digits = re.sub(r"\D", "", normalized.removeprefix(country_code or "")) if country_code else full_digits
+    if not full_digits:
+        raise HTTPException(400, "Phone number is required")
+
+    exists = await db.fetchval(
+        """
+        SELECT 1 FROM users
+        WHERE LOWER(TRIM(COALESCE(phone, ''))) = LOWER($1)
+           OR REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = $2
+           OR (
+                $3 <> ''
+            AND COALESCE(phone, '') !~ '^\\+'
+            AND REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = $3
+           )
+        LIMIT 1
+        """,
+        normalized,
+        full_digits,
+        national_digits,
+    )
     return {"available": not bool(exists), "exists": bool(exists)}
 
 class CreateUserRequest(BaseModel):
@@ -1027,104 +1094,257 @@ async def get_report_metrics(
         "today_revenue": today_donations + today_bookings
     }
 
-@router.get("/reports/export")
-async def export_reports(
-    type: str = "bookings", 
-    start_date: Optional[str] = None, 
-    end_date: Optional[str] = None, 
-    db: Connection = Depends(get_db), 
-    admin_id: str = Depends(require_permission('view_reports'))
-):
+def _build_ist_date_filter(start_date: Optional[str], end_date: Optional[str]):
     date_filter = ""
     args = []
-    
+    ist = pytz.timezone("Asia/Kolkata")
     if start_date:
+        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0, microsecond=0)
         date_filter += f" AND t.created_at >= ${len(args) + 1}"
-        args.append(start_date)
+        args.append(dt_start)
     if end_date:
-        end_date_time = end_date + " 23:59:59"
+        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59, microsecond=999999)
         date_filter += f" AND t.created_at <= ${len(args) + 1}"
-        args.append(end_date_time)
+        args.append(dt_end)
+    return date_filter, args
 
+
+def _format_ist_timestamp(ts: Any) -> str:
+    if not ts:
+        return ""
+    ist = pytz.timezone("Asia/Kolkata")
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    if ts.tzinfo is None:
+        ts = pytz.UTC.localize(ts)
+    return ts.astimezone(ist).strftime("%d %b %Y, %I:%M:%S %p IST")
+
+
+async def _fetch_spreadsheet_rows(type: str, start_date: Optional[str], end_date: Optional[str], db: Connection):
+    date_filter, args = _build_ist_date_filter(start_date, end_date)
     if type == "bookings":
         query = f"""
-            SELECT t.reference, t.date::text, s.name as service, t.amount_rupees, t.status, u.full_name as user_name, u.phone as user_phone
+            SELECT t.reference,
+                   s.name as service,
+                   t.date::text as seva_date,
+                   t.session as timing_slot,
+                   t.created_at as booked_at,
+                   t.num_persons,
+                   t.amount_rupees,
+                   t.status::text as status,
+                   COALESCE(u.full_name, '') as user_name,
+                   COALESCE(u.phone, '') as user_phone,
+                   COALESCE(
+                       NULLIF(u.email, ''),
+                       (SELECT bp.email FROM booking_persons bp WHERE bp.booking_id = t.id AND bp.email IS NOT NULL AND bp.email <> '' ORDER BY bp.sort_order LIMIT 1),
+                       ''
+                   ) as user_email
             FROM bookings t
-            JOIN services s ON t.service_id = s.id
-            JOIN users u ON t.user_id = u.id
+            LEFT JOIN services s ON t.service_id = s.id
+            LEFT JOIN users u ON t.user_id = u.id
             WHERE 1=1 {date_filter}
             ORDER BY t.created_at DESC
         """
-    else:
-        query = f"""
-            SELECT t.reference, t.created_at::text as date, t.amount_rupees, t.status, u.full_name as user_name, u.phone as user_phone
-            FROM e_undiyal_transactions t
-            JOIN users u ON t.user_id = u.id
-            WHERE 1=1 {date_filter}
-            ORDER BY t.created_at DESC
-        """
-    
-    records = await db.fetch(query, *args)
-    return [dict(r) for r in records]
+        records = await db.fetch(query, *args)
+        headers = [
+            "Reference",
+            "Service",
+            "Seva Date",
+            "Timing Slot",
+            "Booking Timestamp (IST)",
+            "Devotees",
+            "Amount (INR)",
+            "Status",
+            "Devotee Name",
+            "Phone",
+            "Email",
+        ]
+        rows = [
+            [
+                r["reference"],
+                r["service"] or "",
+                r["seva_date"] or "",
+                r["timing_slot"] or "",
+                _format_ist_timestamp(r["booked_at"]),
+                r["num_persons"] or 1,
+                r["amount_rupees"] or 0,
+                (r["status"] or "").upper(),
+                r["user_name"],
+                r["user_phone"],
+                r["user_email"],
+            ]
+            for r in records
+        ]
+        return "Bookings", headers, rows, records
 
-from fastapi.responses import FileResponse
-from app.services.pdf_generator import generate_report_pdf
-import os
+    query = f"""
+        SELECT t.reference,
+               t.created_at as donated_at,
+               t.amount_rupees,
+               t.status::text as status,
+               COALESCE(u.full_name, 'Anonymous Devotee') as user_name,
+               COALESCE(u.phone, '') as user_phone,
+               COALESCE(u.email, '') as user_email,
+               COALESCE(t.notes, '') as notes
+        FROM e_undiyal_transactions t
+        LEFT JOIN users u ON t.user_id = u.id
+        WHERE 1=1 {date_filter}
+        ORDER BY t.created_at DESC
+    """
+    records = await db.fetch(query, *args)
+    headers = [
+        "Reference",
+        "Donation Timestamp (IST)",
+        "Amount (INR)",
+        "Status",
+        "Donor Name",
+        "Phone",
+        "Email",
+        "Notes",
+    ]
+    rows = [
+        [
+            r["reference"],
+            _format_ist_timestamp(r["donated_at"]),
+            r["amount_rupees"] or 0,
+            (r["status"] or "").upper(),
+            r["user_name"],
+            r["user_phone"],
+            r["user_email"],
+            r["notes"],
+        ]
+        for r in records
+    ]
+    return "Donations", headers, rows, records
+
+
+@router.get("/reports/export")
+async def export_reports(
+    type: str = "bookings",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Connection = Depends(get_db),
+    admin_id: str = Depends(require_permission('view_reports'))
+):
+    _, headers, rows, _ = await _fetch_spreadsheet_rows(type, start_date, end_date, db)
+    return [dict(zip(headers, row)) for row in rows]
+
+
+from app.services.report_generator import build_formatted_excel, build_formatted_pdf
+
+
+def _format_pdf_date(val: Any) -> str:
+    if not val:
+        return "-"
+    ist = pytz.timezone("Asia/Kolkata")
+    if isinstance(val, datetime):
+        dt = val if val.tzinfo else pytz.UTC.localize(val)
+        return dt.astimezone(ist).strftime("%d %b %Y")
+    if hasattr(val, "strftime"):
+        return val.strftime("%d %b %Y")
+    s = str(val).strip()
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").strftime("%d %b %Y")
+    except ValueError:
+        return s or "-"
+
+
+@router.get("/reports/export/xlsx")
+async def export_reports_xlsx(
+    type: str = "bookings",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Connection = Depends(get_db),
+    admin_id: str = Depends(require_permission('view_reports'))
+):
+    report_kind = "bookings" if type == "bookings" else "donations"
+    _, headers, rows, _ = await _fetch_spreadsheet_rows(report_kind, start_date, end_date, db)
+    xlsx_bytes = build_formatted_excel(report_kind, headers, rows)
+
+    filename = f"{report_kind}_report_{datetime.now(pytz.timezone('Asia/Kolkata')).strftime('%Y-%m-%d')}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
 
 @router.get("/reports/export/pdf")
 async def export_reports_pdf(
-    type: str = "bookings", 
-    start_date: Optional[str] = None, 
-    end_date: Optional[str] = None, 
-    db: Connection = Depends(get_db), 
+    type: str = "bookings",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Connection = Depends(get_db),
     admin_id: str = Depends(require_permission('view_reports'))
 ):
-    date_filter = ""
-    args = []
-    
-    if start_date:
-        date_filter += f" AND t.created_at >= ${len(args) + 1}"
-        args.append(start_date)
-    if end_date:
-        end_date_time = end_date + " 23:59:59"
-        date_filter += f" AND t.created_at <= ${len(args) + 1}"
-        args.append(end_date_time)
+    report_kind = "bookings" if type == "bookings" else "donations"
+    date_filter, args = _build_ist_date_filter(start_date, end_date)
 
-    if type == "bookings":
+    if report_kind == "bookings":
         query = f"""
-            SELECT t.reference, t.date::text, s.name as service, t.amount_rupees, t.status, u.full_name as user_name, u.phone as user_phone
+            SELECT t.reference,
+                   t.date,
+                   COALESCE(s.name, '') as service,
+                   t.amount_rupees,
+                   t.status::text as status,
+                   COALESCE(u.full_name, '') as user_name,
+                   COALESCE(u.phone, '') as user_phone
             FROM bookings t
-            JOIN services s ON t.service_id = s.id
-            JOIN users u ON t.user_id = u.id
+            LEFT JOIN services s ON t.service_id = s.id
+            LEFT JOIN users u ON t.user_id = u.id
             WHERE 1=1 {date_filter}
             ORDER BY t.created_at DESC
         """
         records = await db.fetch(query, *args)
         headers = ["Reference", "Date", "Service", "Amount", "Status", "User", "Phone"]
-        rows = [[r['reference'], str(r['date']), r['service'], f"Rs {r['amount_rupees']}", r['status'], r['user_name'], r['user_phone']] for r in records]
-        title = "Bookings Report"
+        rows = [
+            [
+                r["reference"],
+                _format_pdf_date(r["date"]),
+                r["service"],
+                r["amount_rupees"] or 0,
+                (r["status"] or "").upper(),
+                r["user_name"],
+                r["user_phone"],
+            ]
+            for r in records
+        ]
     else:
         query = f"""
-            SELECT t.reference, t.created_at::text as date, t.amount_rupees, t.status, u.full_name as user_name, u.phone as user_phone
+            SELECT t.reference,
+                   t.created_at as donated_at,
+                   t.amount_rupees,
+                   t.status::text as status,
+                   COALESCE(u.full_name, 'Anonymous Devotee') as user_name,
+                   COALESCE(u.phone, '') as user_phone
             FROM e_undiyal_transactions t
-            JOIN users u ON t.user_id = u.id
+            LEFT JOIN users u ON t.user_id = u.id
             WHERE 1=1 {date_filter}
             ORDER BY t.created_at DESC
         """
         records = await db.fetch(query, *args)
         headers = ["Reference", "Date", "Amount", "Status", "User", "Phone"]
-        rows = [[r['reference'], str(r['date']).split()[0], f"Rs {r['amount_rupees']}", r['status'], r['user_name'], r['user_phone']] for r in records]
-        title = "Donations Report"
-    
-    if start_date and end_date:
-        title += f" ({start_date} to {end_date})"
-    elif start_date:
-        title += f" (From {start_date})"
-        
-    filepath = generate_report_pdf(title, headers, rows)
-    return FileResponse(filepath, filename=os.path.basename(filepath), media_type="application/pdf")
+        rows = [
+            [
+                r["reference"],
+                _format_pdf_date(r["donated_at"]),
+                r["amount_rupees"] or 0,
+                (r["status"] or "").upper(),
+                r["user_name"],
+                r["user_phone"],
+            ]
+            for r in records
+        ]
 
-from typing import Optional, Any
+    pdf_bytes = build_formatted_pdf(report_kind, headers, rows)
+    filename = f"{report_kind}_report_{datetime.now(pytz.timezone('Asia/Kolkata')).strftime('%Y-%m-%d')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+# SettingsUpdate model and endpoint below
 
 class SettingsUpdate(BaseModel):
     key: str

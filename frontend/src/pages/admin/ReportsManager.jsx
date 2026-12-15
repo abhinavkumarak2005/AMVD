@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Loader2, Download, TrendingUp, Users, Calendar, Banknote, FileText, XCircle } from 'lucide-react'
+import { Loader2, Download, TrendingUp, Users, Calendar, Banknote, FileText, XCircle, FileSpreadsheet } from 'lucide-react'
 import { supabase } from '../../lib/supabaseClient'
 import { toast } from 'sonner'
 
@@ -27,6 +27,10 @@ export default function ReportsManager() {
       const res = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/reports/metrics?${params.toString()}`, {
         headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
       })
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('admin:session-expired'))
+        return
+      }
       if (res.ok) {
         setMetrics(await res.json())
       }
@@ -47,44 +51,29 @@ export default function ReportsManager() {
       if (startDate) params.append('start_date', startDate)
       if (endDate) params.append('end_date', endDate)
 
-      const endpoint = format === 'pdf' ? '/api/admin/reports/export/pdf' : '/api/admin/reports/export'
+      const endpoint =
+        format === 'pdf'
+          ? '/api/admin/reports/export/pdf'
+          : '/api/admin/reports/export/xlsx'
       const res = await fetch(`${import.meta.env.VITE_API_URL}${endpoint}?${params.toString()}`, {
         headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
       })
-      
-      if (!res.ok) throw new Error(`Failed to export ${format.toUpperCase()}`)
-      
-      if (format === 'csv') {
-        const data = await res.json()
-        if (data.length === 0) {
-          toast.error("No data available to export.")
-          setExporting(false)
-          return
-        }
-        
-        const headers = Object.keys(data[0]).join(',')
-        const rows = data.map(obj => 
-          Object.values(obj).map(v => typeof v === 'string' ? `"${v.replace(/"/g, '""')}"` : v).join(',')
-        ).join('\n')
-        
-        const csv = `${headers}\n${rows}`
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-        const link = document.createElement("a")
-        link.href = URL.createObjectURL(blob)
-        link.download = `${type}_export_${new Date().toISOString().split('T')[0]}.csv`
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-      } else {
-        // PDF download
-        const blob = await res.blob()
-        const link = document.createElement("a")
-        link.href = URL.createObjectURL(blob)
-        link.download = `${type}_report_${new Date().toISOString().split('T')[0]}.pdf`
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
+
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('admin:session-expired'))
+        return
       }
+      if (!res.ok) throw new Error(`Failed to export ${format.toUpperCase()}`)
+
+      const blob = await res.blob()
+      const link = document.createElement('a')
+      const objectUrl = URL.createObjectURL(blob)
+      link.href = objectUrl
+      link.download = `${type}_report_${new Date().toISOString().split('T')[0]}.${format}`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(objectUrl)
 
       // Log action
       await fetch(`${import.meta.env.VITE_API_URL}/api/admin/audit-logs/client-action`, {
@@ -130,15 +119,15 @@ export default function ReportsManager() {
       <div className="bg-white border border-gray-100 rounded-2xl shadow-sm p-4 flex flex-wrap gap-4 items-center justify-between">
         <h3 className="font-semibold text-apple-ink">Export Options</h3>
         <div className="flex items-center gap-3 flex-wrap">
-          <button onClick={() => handleExport('bookings', 'csv')} disabled={exporting} className="bg-white border border-gray-200 text-apple-ink px-4 py-2 rounded-xl text-sm font-semibold hover:bg-gray-50 flex items-center gap-2 transition-colors disabled:opacity-50">
-            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} CSV (Bookings)
+          <button onClick={() => handleExport('bookings', 'xlsx')} disabled={exporting} className="bg-white border border-gray-200 text-apple-ink px-4 py-2 rounded-xl text-sm font-semibold hover:bg-gray-50 flex items-center gap-2 transition-colors disabled:opacity-50">
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />} Excel (.xlsx) Bookings
           </button>
           <button onClick={() => handleExport('bookings', 'pdf')} disabled={exporting} className="bg-white border border-gray-200 text-apple-ink px-4 py-2 rounded-xl text-sm font-semibold hover:bg-gray-50 flex items-center gap-2 transition-colors disabled:opacity-50">
             {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />} PDF (Bookings)
           </button>
           <div className="w-px h-6 bg-gray-200 mx-2 hidden sm:block"></div>
-          <button onClick={() => handleExport('donations', 'csv')} disabled={exporting} className="bg-temple-green text-white px-4 py-2 rounded-xl text-sm font-semibold hover:bg-[#1f5a3c] flex items-center gap-2 transition-colors disabled:opacity-50">
-            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} CSV (Donations)
+          <button onClick={() => handleExport('donations', 'xlsx')} disabled={exporting} className="bg-temple-green text-white px-4 py-2 rounded-xl text-sm font-semibold hover:bg-[#1f5a3c] flex items-center gap-2 transition-colors disabled:opacity-50">
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Excel (.xlsx) Donations
           </button>
           <button onClick={() => handleExport('donations', 'pdf')} disabled={exporting} className="bg-temple-green text-white px-4 py-2 rounded-xl text-sm font-semibold hover:bg-[#1f5a3c] flex items-center gap-2 transition-colors disabled:opacity-50">
             {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />} PDF (Donations)

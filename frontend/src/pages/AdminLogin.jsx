@@ -62,21 +62,29 @@ export default function AdminLogin() {
 
         <form onSubmit={handleLogin} className="p-6 space-y-4">
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-apple-ink">Email</label>
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+            <label htmlFor="admin-login-email" className="text-xs font-semibold text-apple-ink">Email</label>
+            <input id="admin-login-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@temple.org"
+              autoComplete="email"
               className="w-full px-3 py-2.5 rounded-xl border border-gray-200 bg-apple-bg text-sm focus:ring-2 focus:ring-temple-saffron/30 focus:border-temple-saffron"
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-apple-ink">Password</label>
+            <label htmlFor="admin-login-password" className="text-xs font-semibold text-apple-ink">Password</label>
             <div className="relative">
-              <input type={showPass ? 'text' : 'password'} required value={password}
+              <input id="admin-login-password" type={showPass ? 'text' : 'password'} required value={password}
                 onChange={(e) => setPassword(e.target.value)} placeholder="••••••••"
+                autoComplete="current-password"
                 className="w-full pr-10 pl-3 py-2.5 rounded-xl border border-gray-200 bg-apple-bg text-sm focus:ring-2 focus:ring-temple-saffron/30 focus:border-temple-saffron"
               />
-              <button type="button" onClick={() => setShowPass(s => !s)} className="absolute right-3 top-1/2 -translate-y-1/2 text-apple-muted">
-                {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+              <button
+                type="button"
+                onClick={() => setShowPass(s => !s)}
+                aria-label={showPass ? 'Hide password' : 'Show password'}
+                aria-pressed={showPass}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-apple-muted"
+              >
+                {showPass ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
               </button>
             </div>
           </div>

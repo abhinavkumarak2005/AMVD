@@ -1,16 +1,20 @@
-import React, { useState, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { motion } from 'framer-motion'
+import React, { useState, useEffect, useMemo } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Phone, Search, RotateCcw } from 'lucide-react'
 import Header from '../components/layout/Header'
 import Footer from '../components/layout/Footer'
-import { useAuthStore } from '../store'
+import ServiceCard from '../components/booking/ServiceCard'
+import templeIcon from '../assets/temple.png'
+import { TEMPLE_INFO } from '../lib/templeConfig'
+import { formatCategory } from '../lib/formatters'
 
 export default function Services() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [activeCategory, setActiveCategory] = useState('All')
+  const [query, setQuery] = useState('')
   const [catalogue, setCatalogue] = useState([])
   const [categories, setCategories] = useState(['All'])
   const [loading, setLoading] = useState(true)
-  const { session, openAuthModal } = useAuthStore()
 
   useEffect(() => {
     async function fetchServices() {
@@ -18,35 +22,41 @@ export default function Services() {
         const res = await fetch(`${import.meta.env.VITE_API_URL}/api/bookings/services`)
         if (res.ok) {
           const data = await res.json()
-          // Map DB records to catalogue structure
-          const mapped = data.map(s => {
-            // Handle sessions properly - backend returns array of strings
-            let sessionText = 'Any';
+          const mapped = data.map((s) => {
+            let sessionText = 'Any'
             if (Array.isArray(s.sessions) && s.sessions.length > 0) {
-              sessionText = s.sessions.join(', ');
+              sessionText = s.sessions.join(', ')
             } else if (s.session_type) {
-              sessionText = s.session_type;
+              sessionText = s.session_type
             }
 
             return {
               id: s.id,
               name: s.name,
-              category: s.category || 'General',
+              category: formatCategory(s.category, 'General'),
               session: sessionText,
+              sessions: s.sessions,
               maxPersons: s.max_persons || 1,
               advanceDays: s.advance_days || 1,
               price: s.price_rupees || 0,
-              icon: '🪔' // default icon since it's not in DB
-            };
+            }
           })
           setCatalogue(mapped)
-          const uniqueCats = ['All', ...new Set(mapped.map(s => s.category))]
+          const uniqueCats = ['All', ...new Set(mapped.map((s) => s.category))]
           setCategories(uniqueCats)
+
+          const requestedCat = searchParams.get('category')
+          if (requestedCat) {
+            const matched = uniqueCats.find(
+              (c) => c.toLowerCase() === requestedCat.trim().toLowerCase()
+            )
+            if (matched) setActiveCategory(matched)
+          }
         } else {
-          console.error("Failed to fetch services: API returned", res.status);
+          console.error('Failed to fetch services: API returned', res.status)
         }
       } catch (e) {
-        console.error("Failed to fetch services", e)
+        console.error('Failed to fetch services', e)
       } finally {
         setLoading(false)
       }
@@ -54,104 +64,190 @@ export default function Services() {
     fetchServices()
   }, [])
 
-  // Safely fallback if activeCategory not found in mapped data
-  const filtered = activeCategory === 'All' ? catalogue : catalogue.filter((s) => s.category === activeCategory)
-
-  const navigate = useNavigate()
-
-  const handleBook = (serviceId, serviceName) => {
-    if (!session) { openAuthModal('login'); return }
-    if (serviceName && serviceName.toLowerCase().includes('archanai (online)')) {
-      const agreed = window.confirm("By booking this Archanai, you will not be coming to the temple in person, but the temple management will do the Archanai in your name and then will notify you after it has been done.\n\nDo you wish to proceed?");
-      if (!agreed) return;
+  useEffect(() => {
+    const requestedCat = searchParams.get('category')
+    if (!requestedCat) {
+      setActiveCategory('All')
+      return
     }
-    navigate(`/book/${serviceId}`)
+    const matched = categories.find(
+      (c) => c.toLowerCase() === requestedCat.trim().toLowerCase()
+    )
+    if (matched) setActiveCategory(matched)
+  }, [searchParams, categories])
+
+  const handleSelectCategory = (cat) => {
+    setActiveCategory(cat)
+    if (cat === 'All') {
+      setSearchParams({})
+    } else {
+      setSearchParams({ category: cat })
+    }
   }
 
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return catalogue.filter((s) => {
+      if (activeCategory !== 'All' && s.category !== activeCategory) return false
+      if (!q) return true
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.category.toLowerCase().includes(q) ||
+        s.session.toLowerCase().includes(q)
+      )
+    })
+  }, [catalogue, activeCategory, query])
+
   return (
-    <>
+    <div className="min-h-dvh flex flex-col">
       <Header />
-      <main className="min-h-screen bg-gradient-to-b from-[#FBF3E7] to-[#F5E8D6] py-12 px-4 sm:px-8">
-        <div className="max-w-7xl mx-auto space-y-10">
-          {/* Header */}
-          <div className="text-center space-y-3">
-            <div className="text-temple-saffron font-script text-3xl sm:text-4xl">Divine Services</div>
-            <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-bold text-temple-brown">
-              Book Your Sacred Service
-            </h1>
-            <p className="text-temple-tan text-base max-w-2xl mx-auto">
-              Select a service, choose your preferred date, and receive blessings from Lord Arulmigu Manakula Vinayagar.
-            </p>
-            <div className="w-24 h-0.5 bg-temple-gold mx-auto" />
-          </div>
-
-          {/* Category Filter */}
-          <div className="flex flex-wrap gap-2 justify-center">
-            {categories.map((cat) => (
-              <button key={cat} onClick={() => setActiveCategory(cat)}
-                className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all duration-200 ${
-                  activeCategory === cat
-                    ? 'bg-temple-saffron text-white shadow-glowing-orange'
-                    : 'bg-white border border-temple-gold/40 text-temple-brown hover:bg-temple-cream'
-                }`}
+      <main id="main-content" tabIndex={-1} className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 pt-8 pb-16 space-y-6">
+        {/* Clean Editorial Header matching Final yr project */}
+        <section aria-labelledby="services-heading" className="pt-2">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="max-w-2xl">
+              <p className="eyebrow text-[var(--ink-muted)]">
+                Divine Services · Arulmigu Manakula Vinayagar
+              </p>
+              <h1
+                id="services-heading"
+                className="display-title font-serif mt-2 text-3xl font-bold text-[var(--ink)] sm:text-4xl"
               >
-                {cat}
-              </button>
-            ))}
+                Book Your Sacred Service
+              </h1>
+              <p className="mt-2.5 text-sm sm:text-base text-[var(--ink-secondary)]">
+                Select a pooja or seva, review session timings and advance booking rules, and reserve your slot online.
+              </p>
+            </div>
+            {!loading && (
+              <div className="inline-flex items-center gap-2 self-start sm:self-auto rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] surface-hairline tabular-nums">
+                <strong className="font-semibold text-[var(--ink)]">{filtered.length}</strong>
+                <span>{filtered.length === 1 ? 'seva shown' : 'sevas shown'}</span>
+              </div>
+            )}
           </div>
+        </section>
 
-          {/* Service Cards */}
-          {loading ? (
-            <div className="py-20 text-center text-temple-tan">Loading services...</div>
-          ) : (
-            <motion.div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5" layout>
-            {filtered.map((svc, i) => (
-              <motion.div key={svc.id} layout
-                initial={{ opacity: 0, y: 24 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.05, duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                className="bg-white rounded-2xl p-6 border border-temple-gold/40 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all group"
-              >
-                <div className="flex items-start justify-between mb-4">
-                  <div className="w-12 h-12 rounded-xl bg-temple-cream border border-temple-gold/40 flex items-center justify-center text-2xl">{svc.icon}</div>
-                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-temple-cream text-temple-olive border border-temple-gold/30">{svc.category}</span>
-                </div>
-                <h3 className="font-serif text-lg font-bold text-temple-brown mb-3 group-hover:text-temple-saffron transition-colors">{svc.name}</h3>
-                <div className="space-y-1.5 mb-5">
-                  {[
-                    ['Session', svc.session],
-                    ['Max Persons', svc.maxPersons],
-                    ['Book at least', `${svc.advanceDays} days ahead`],
-                  ].map(([label, val]) => (
-                    <div key={label} className="flex justify-between text-xs">
-                      <span className="text-temple-tan">{label}</span>
-                      <span className="font-medium text-temple-brown">{val}</span>
-                    </div>
-                  ))}
-                  <div className="flex justify-between text-xs pt-1 border-t border-temple-gold/20">
-                    <span className="text-temple-tan">Seva Amount</span>
-                    <span className="font-bold text-temple-green text-sm">₹{svc.price}</span>
-                  </div>
-                </div>
-                <motion.button whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}
-                  onClick={() => handleBook(svc.id, svc.name)}
-                  className="w-full py-2.5 rounded-xl bg-temple-saffron hover:bg-temple-saffron-hover text-white font-bold text-sm shadow-glowing-orange transition-colors"
+        {/* Filter & Search Toolbar Card (modeled on ConfirmedTeamsView.tsx) */}
+        <div className="surface-card rounded-[20px] p-3.5 sm:p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div
+            role="group"
+            aria-label="Filter services by category"
+            className="flex items-center gap-1 rounded-xl bg-[var(--surface-muted)] p-1 overflow-x-auto no-scrollbar max-w-full"
+          >
+            {categories.map((cat) => {
+              const active = activeCategory === cat
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handleSelectCategory(cat)}
+                  aria-pressed={active}
+                  className={`pressable rounded-lg px-3 py-1.5 text-xs whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                    active
+                      ? 'bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-sm'
+                      : 'font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
                 >
-                  Book Now ›
-                </motion.button>
-              </motion.div>
-            ))}
-          </motion.div>
-          )}
+                  {cat}
+                </button>
+              )
+            })}
+          </div>
 
-          {/* Info note */}
-          <p className="text-center text-xs text-temple-tan bg-white/60 rounded-xl border border-temple-gold/30 p-3 max-w-2xl mx-auto">
-            All service prices are default seva amounts. Booking is confirmed only after payment.
-            For queries, call <span className="font-semibold text-temple-brown">+91 12345 67890</span>.
+          <search className="w-full lg:w-72 shrink-0">
+            <label htmlFor="services-search" className="sr-only">
+              Search pooja services by name, category, or session
+            </label>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                id="services-search"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search seva or session..."
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="field-control w-full rounded-xl pl-10 pr-4 text-sm"
+              />
+            </div>
+          </search>
+        </div>
+
+        {/* Service Cards Grid */}
+        {loading ? (
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="surface-card rounded-[22px] p-5 h-72 animate-pulse space-y-4">
+                <div className="flex justify-between">
+                  <div className="h-6 w-20 rounded-full bg-[var(--surface-muted)]" />
+                  <div className="h-6 w-14 rounded-full bg-[var(--surface-muted)]" />
+                </div>
+                <div className="h-10 w-3/4 rounded-xl bg-[var(--surface-muted)]" />
+                <div className="h-14 rounded-xl bg-[var(--surface-muted)]" />
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="h-12 rounded-xl bg-[var(--surface-muted)]" />
+                  <div className="h-12 rounded-xl bg-[var(--surface-muted)]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="surface-card rounded-[22px] p-12 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-muted)] p-2">
+              <img
+                src={templeIcon}
+                alt=""
+                aria-hidden="true"
+                width={28}
+                height={28}
+                className="h-7 w-7 object-contain opacity-75"
+              />
+            </div>
+            <h2 className="mt-4 text-lg font-semibold text-[var(--ink)]">No Matching Sevas Found</h2>
+            <p className="mx-auto mt-1.5 max-w-md text-sm text-[var(--ink-muted)]">
+              Try clearing your search keyword or switching back to all service categories.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('')
+                handleSelectCategory('All')
+              }}
+              className="pressable mt-5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ink)] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reset Filters</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">
+            {filtered.map((svc) => (
+              <ServiceCard key={svc.id} service={svc} headingAs="h2" />
+            ))}
+          </div>
+        )}
+
+        {/* Info Strip */}
+        <div className="surface-card rounded-[20px] px-5 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--ink-secondary)]">
+          <p>
+            Booking is confirmed only after payment completion. Please report at the temple counter 30 minutes prior for in-person sevas.
           </p>
+          <a
+            href={TEMPLE_INFO.phoneHref}
+            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink)] surface-hairline whitespace-nowrap shrink-0"
+          >
+            <Phone size={12} className="text-[var(--accent)]" aria-hidden="true" />
+            <span>Help Desk: {TEMPLE_INFO.phoneDisplay}</span>
+          </a>
         </div>
       </main>
       <Footer />
-    </>
+    </div>
   )
 }

@@ -376,9 +376,13 @@ async def create_booking(req: CreateBookingRequest, db: Connection = Depends(get
                 INSERT INTO booking_persons (booking_id, sort_order, full_name, email, age, relation, phone)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
-                booking_id, i+1, person.get('fullName', ''), person.get('email', None), 
-                int(person.get('age', 0)) if person.get('age') else None, 
-                person.get('relation', None), person.get('phone', None)
+                booking_id,
+                i + 1,
+                person.fullName,
+                person.email,
+                person.age,
+                (person.relation or "").strip() or ("Self" if i == 0 else None),
+                person.phone,
             )
 
         # Insert into payments table

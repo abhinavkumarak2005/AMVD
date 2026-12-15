@@ -122,6 +122,7 @@ export const useBookingStore = create((set, get) => ({
   hold: null,
   secondsLeft: 0,
   timerInterval: null,
+  leaveHandler: null,
 
   setHold: (hold) => {
     const old = get().timerInterval
@@ -144,5 +145,16 @@ export const useBookingStore = create((set, get) => ({
     const old = get().timerInterval
     if (old) clearInterval(old)
     set({ hold: null, secondsLeft: 0, timerInterval: null })
+  },
+
+  setLeaveHandler: (fn) => set({ leaveHandler: fn }),
+
+  requestLeaveSession: (onConfirm) => {
+    const handler = get().leaveHandler
+    if (get().hold && handler) {
+      handler(onConfirm)
+      return true
+    }
+    return false
   },
 }))
