@@ -13,7 +13,9 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
     
-    # Email Settings
+    # Email Settings (Resend HTTPS preferred on Render Free tier; SMTP fallback)
+    RESEND_API_KEY: str = ""
+    RESEND_FROM_EMAIL: str = ""
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
@@ -21,8 +23,9 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = ""
     SMTP_FROM_NAME: str = "Arulmigu Manakula Vinayagar Devasthanam"
 
-    # OTP & Gmail Quota Settings
-    OTP_DAILY_LIMIT: int = 400
+    # OTP & Resend Quota Settings
+    OTP_DAILY_LIMIT: int = 100
+    EMAIL_MONTHLY_LIMIT: int = 3000
     OTP_COOLDOWN_SECONDS: int = 40
     OTP_PER_EMAIL_DAILY_LIMIT: int = 3
     OTP_EXPIRY_MINUTES: int = 10

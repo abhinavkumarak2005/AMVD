@@ -4,7 +4,7 @@ import hmac
 import json
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Literal, Optional
 
 import pytz
@@ -27,8 +27,14 @@ NAME_RE = re.compile(r"^[A-Za-z]+([ .][A-Za-z]+)*\.?$")
 MAX_VERIFY_ATTEMPTS = 5
 
 
-def _today_ist():
-    return datetime.now(IST_TZ).date()
+def _quota_today():
+    # Resend resets daily (100/day) and monthly (3,000/month) counters on UTC day boundaries.
+    return datetime.now(timezone.utc).date()
+
+
+def _quota_month_start():
+    today = _quota_today()
+    return today.replace(day=1)
 
 
 def _fernet() -> Fernet:
@@ -171,15 +177,17 @@ async def _issue_otp_for_email(
     payload_encrypted: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Enforce daily 400 OTP cap, 40s cooldown, max 3/email/day, store hashed OTP, and send via Gmail."""
-    quota_date = _today_ist()
+    quota_date = _quota_today()
+    month_start = _quota_month_start()
     daily_limit = settings.OTP_DAILY_LIMIT
+    monthly_limit = settings.EMAIL_MONTHLY_LIMIT
     cooldown_secs = settings.OTP_COOLDOWN_SECONDS
     per_email_limit = settings.OTP_PER_EMAIL_DAILY_LIMIT
     expiry_mins = settings.OTP_EXPIRY_MINUTES
 
     otp_code = f"{secrets.randbelow(900000) + 100000:06d}"
     otp_hash = _hash_otp(email_lower, purpose, otp_code)
-    expires_at = datetime.now(pytz.UTC) + timedelta(minutes=expiry_mins)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=expiry_mins)
 
     async with db.transaction():
         rate_row = await db.fetchrow(
@@ -221,6 +229,28 @@ async def _issue_otp_for_email(
                         ),
                     },
                 )
+
+        monthly_otp_used = await db.fetchval(
+            """
+            SELECT COALESCE(SUM(otp_count), 0)::int
+            FROM public.email_daily_quota
+            WHERE quota_date >= $1
+            """,
+            month_start,
+        )
+        if int(monthly_otp_used or 0) >= monthly_limit:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "DAILY_OTP_LIMIT_REACHED",
+                    "daily_limit": daily_limit,
+                    "monthly_limit": monthly_limit,
+                    "message": (
+                        f"Monthly email limit ({monthly_limit:,}) has been reached. "
+                        "Please sign in or try again next month."
+                    ),
+                },
+            )
 
         await db.execute(
             """
@@ -413,18 +443,28 @@ async def _verify_pending_otp(
 
 @router.get("/otp-quota-status")
 async def get_otp_quota_status(db: Connection = Depends(get_db)):
-    quota_date = _today_ist()
+    quota_date = _quota_today()
+    month_start = _quota_month_start()
     used_today = await db.fetchval(
         "SELECT otp_count FROM public.email_daily_quota WHERE quota_date = $1",
         quota_date,
     )
+    used_month = await db.fetchval(
+        "SELECT COALESCE(SUM(otp_count), 0)::int FROM public.email_daily_quota WHERE quota_date >= $1",
+        month_start,
+    )
     used = int(used_today or 0)
+    month_used = int(used_month or 0)
     daily_limit = settings.OTP_DAILY_LIMIT
+    monthly_limit = settings.EMAIL_MONTHLY_LIMIT
     return {
         "daily_limit": daily_limit,
         "used_today": used,
         "remaining_today": max(0, daily_limit - used),
-        "daily_limit_reached": used >= daily_limit,
+        "monthly_limit": monthly_limit,
+        "used_this_month": month_used,
+        "remaining_this_month": max(0, monthly_limit - month_used),
+        "daily_limit_reached": used >= daily_limit or month_used >= monthly_limit,
         "cooldown_seconds": settings.OTP_COOLDOWN_SECONDS,
         "max_per_email": settings.OTP_PER_EMAIL_DAILY_LIMIT,
     }

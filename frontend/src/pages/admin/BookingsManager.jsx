@@ -4,6 +4,7 @@ import {
   Search, Loader2, Calendar, Clock, Phone, Mail, Users, CreditCard, X, Eye, CheckCircle2
 } from 'lucide-react'
 import { toast } from 'sonner'
+import AdminDateRangeFilter, { INITIAL_DATE_RANGE } from '../../components/admin/AdminDateRangeFilter'
 
 function formatSevaDate(dateStr) {
   if (!dateStr) return '—'
@@ -54,8 +55,7 @@ export default function BookingsManager() {
   const [selectedBooking, setSelectedBooking] = useState(null)
   const [cancelModal, setCancelModal] = useState({ open: false, booking: null, reason: '' })
 
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [dateRange, setDateRange] = useState(INITIAL_DATE_RANGE)
   const [phone, setPhone] = useState('')
 
   const detailDialogRef = useRef(null)
@@ -97,9 +97,11 @@ export default function BookingsManager() {
       const { data: session } = await supabase.auth.getSession()
       const url = new URL(`${import.meta.env.VITE_API_URL}/api/admin/bookings`)
       if (filter !== 'all') url.searchParams.append('status', filter)
-      if (startDate && endDate) {
-        url.searchParams.append('start_date', startDate)
-        url.searchParams.append('end_date', endDate)
+      if (dateRange.startDate) {
+        url.searchParams.append('start_date', dateRange.startDate)
+      }
+      if (dateRange.endDate) {
+        url.searchParams.append('end_date', dateRange.endDate)
       }
       if (phone.trim()) {
         url.searchParams.append('phone', phone.trim())
@@ -127,7 +129,7 @@ export default function BookingsManager() {
       fetchBookings()
     }, 450)
     return () => clearTimeout(delayDebounceFn)
-  }, [filter, startDate, endDate, phone])
+  }, [filter, dateRange.startDate, dateRange.endDate, phone])
 
   const handleStatusUpdate = async (id, status, reason = null) => {
     setActionLoading(id)
@@ -180,23 +182,11 @@ export default function BookingsManager() {
               className="apple-input pl-9 py-1.5 text-sm w-48"
             />
           </div>
-          <div className="flex items-center gap-2 text-sm bg-white p-1 rounded-lg border border-gray-100 shadow-sm">
-            <input
-              type="date"
-              aria-label="Filter from date"
-              className="apple-input py-1.5 border-none bg-transparent"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-            <span className="text-apple-muted">to</span>
-            <input
-              type="date"
-              aria-label="Filter to date"
-              className="apple-input py-1.5 border-none bg-transparent"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-          </div>
+          <AdminDateRangeFilter
+            value={dateRange}
+            onChange={setDateRange}
+            ariaLabel="Filter bookings by time period"
+          />
           <select
             aria-label="Filter by booking status"
             className="apple-input text-sm py-1.5"

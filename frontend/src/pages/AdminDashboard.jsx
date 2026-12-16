@@ -4,7 +4,7 @@ import { motion } from 'framer-motion'
 import {
   LayoutDashboard, CalendarCheck, Settings2, Users, Bell,
   FileBarChart2, CalendarRange, LogOut, ShieldCheck,
-  TrendingUp, IndianRupee, Clock, Home, Shield, HeartHandshake, FileClock, Settings, AlertCircle
+  TrendingUp, IndianRupee, Clock, Home, Shield, HeartHandshake, FileClock, Settings, AlertCircle, Mail
 } from 'lucide-react'
 import { useAuthStore } from '../store'
 import logoGold from '../assets/logo-gold.png'
@@ -21,6 +21,8 @@ import AuditLogsManager from './admin/AuditLogsManager'
 import ReportsManager from './admin/ReportsManager'
 import TaxExemptionsManager from './admin/TaxExemptionsManager'
 import SettingsManager from './admin/SettingsManager'
+import EmailQuotaManager from './admin/EmailQuotaManager'
+import AdminDateRangeFilter, { INITIAL_DATE_RANGE, getDateRangeLabel } from '../components/admin/AdminDateRangeFilter'
 
 const ADMIN_NAV = [
   { label: 'Dashboard', icon: LayoutDashboard, path: '', perm: 'any' },
@@ -34,6 +36,7 @@ const ADMIN_NAV = [
   { label: 'Donations', icon: HeartHandshake, path: 'donations', perm: 'view_reports' },
   { label: 'Reports', icon: FileBarChart2, path: 'reports', perm: 'view_reports' },
   { label: 'Tax Exemptions', icon: ShieldCheck, path: 'tax-exemptions', perm: 'manage_exemptions' },
+  { label: 'OTP & Email Quota', icon: Mail, path: 'email-quota', perm: 'any' },
   { label: 'Settings', icon: Settings, path: 'settings', perm: 'manage_roles' },
 ]
 
@@ -76,9 +79,7 @@ const fadePage = { hidden: { opacity: 0, y: 16 }, visible: { opacity: 1, y: 0, t
 
 function AdminOverview() {
   const navigate = useNavigate()
-  const today = new Date().toISOString().split('T')[0]
-  const [startDate, setStartDate] = useState(today)
-  const [endDate, setEndDate] = useState(today)
+  const [dateRange, setDateRange] = useState(INITIAL_DATE_RANGE)
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
 
@@ -87,9 +88,11 @@ function AdminOverview() {
       setLoading(true)
       const { data: session } = await supabase.auth.getSession()
       const url = new URL(`${import.meta.env.VITE_API_URL}/api/admin/dashboard`)
-      if (startDate && endDate) {
-        url.searchParams.append('start_date', startDate)
-        url.searchParams.append('end_date', endDate)
+      if (dateRange.startDate) {
+        url.searchParams.append('start_date', dateRange.startDate)
+      }
+      if (dateRange.endDate) {
+        url.searchParams.append('end_date', dateRange.endDate)
       }
       const res = await fetch(url.toString(), {
         headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
@@ -110,41 +113,28 @@ function AdminOverview() {
 
   useEffect(() => {
     fetchDashboard()
-  }, [startDate, endDate])
+  }, [dateRange.startDate, dateRange.endDate])
 
   const kpis = [
-    { label: 'Revenue', value: `₹${data?.revenue || 0}`, icon: IndianRupee, color: 'text-temple-green', path: 'bookings' },
+    { label: 'Revenue', value: `₹${Number(data?.revenue || 0).toLocaleString('en-IN')}`, icon: IndianRupee, color: 'text-temple-green', path: 'bookings' },
     { label: 'Total Bookings', value: data?.bookings || 0, icon: CalendarCheck, color: 'text-temple-saffron', path: 'bookings' },
-    { label: 'Donations (₹)', value: `₹${data?.total_donations || 0}`, icon: HeartHandshake, color: 'text-temple-gold', path: 'donations' },
+    { label: 'Donations (₹)', value: `₹${Number(data?.total_donations || 0).toLocaleString('en-IN')}`, icon: HeartHandshake, color: 'text-temple-gold', path: 'donations' },
     { label: 'Total Donations', value: data?.donations_count || 0, icon: Users, color: 'text-apple-blue', path: 'donations' },
   ]
   return (
     <motion.div variants={fadePage} initial="hidden" animate="visible" className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold text-apple-ink">Dashboard</h1>
-        <div className="flex items-center gap-2 text-sm bg-white p-1 rounded-lg border border-gray-100 shadow-sm">
-          <input 
-            type="date" 
-            className="apple-input py-1.5 border-none bg-transparent"
-            value={startDate}
-            onChange={e => setStartDate(e.target.value)}
-          />
-          <span className="text-apple-muted">to</span>
-          <input 
-            type="date" 
-            className="apple-input py-1.5 border-none bg-transparent"
-            value={endDate}
-            onChange={e => setEndDate(e.target.value)}
-          />
-          {(startDate || endDate) && (
-            <button 
-              onClick={() => { setStartDate(''); setEndDate(''); }} 
-              className="px-3 py-1.5 text-xs text-apple-blue hover:bg-apple-blue/10 rounded-md font-medium transition-colors"
-            >
-              Total
-            </button>
-          )}
+        <div>
+          <h1 className="text-2xl font-semibold text-apple-ink">Dashboard</h1>
+          <p className="text-xs text-apple-muted mt-0.5">
+            Showing records for: <span className="font-semibold text-apple-ink">{getDateRangeLabel(dateRange)}</span>
+          </p>
         </div>
+        <AdminDateRangeFilter
+          value={dateRange}
+          onChange={setDateRange}
+          ariaLabel="Filter dashboard records by period"
+        />
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -422,6 +412,7 @@ export default function AdminDashboard() {
             {hasPerm('view_reports') && <Route path="reports" element={<ReportsManager />} />}
             {hasPerm('view_reports') && <Route path="donations" element={<DonationsManager />} />}
             {hasPerm('manage_exemptions') && <Route path="tax-exemptions" element={<TaxExemptionsManager />} />}
+            <Route path="email-quota" element={<EmailQuotaManager />} />
             {hasPerm('manage_roles') && <Route path="settings" element={<SettingsManager />} />}
             <Route path="*" element={<div className="py-20 text-center text-apple-muted">Select an option from the sidebar.</div>} />
           </Routes>

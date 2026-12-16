@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabaseClient'
-import { Loader2, FileClock, Search, Calendar, ChevronLeft, ChevronRight, Eye, X, Activity, UserCheck } from 'lucide-react'
+import { Loader2, FileClock, Search, ChevronLeft, ChevronRight, Eye, X, Activity, UserCheck } from 'lucide-react'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
+import AdminDateRangeFilter, { INITIAL_DATE_RANGE } from '../../components/admin/AdminDateRangeFilter'
 
 export default function AuditLogsManager() {
   const [logs, setLogs] = useState([])
@@ -13,8 +14,8 @@ export default function AuditLogsManager() {
 
   // Filters
   const [search, setSearch] = useState('')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [appliedSearch, setAppliedSearch] = useState('')
+  const [dateRange, setDateRange] = useState(INITIAL_DATE_RANGE)
   const [category, setCategory] = useState('all') // 'all' | 'admin' | 'devotee'
 
   // Details Modal
@@ -27,14 +28,18 @@ export default function AuditLogsManager() {
       const token = session?.session?.access_token
 
       let url = `${import.meta.env.VITE_API_URL}/api/admin/audit-logs?page=${page}&page_size=${pageSize}`
-      if (search.trim()) url += `&search=${encodeURIComponent(search.trim())}`
-      if (startDate) url += `&start_date=${startDate}`
-      if (endDate) url += `&end_date=${endDate}`
+      if (appliedSearch) url += `&search=${encodeURIComponent(appliedSearch)}`
+      if (dateRange.startDate) url += `&start_date=${dateRange.startDate}`
+      if (dateRange.endDate) url += `&end_date=${dateRange.endDate}`
       if (category !== 'all') url += `&category=${category}`
 
       const res = await fetch(url, {
         headers: { 'Authorization': `Bearer ${token}` }
       })
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('admin:session-expired'))
+        return
+      }
       if (res.ok) {
         const data = await res.json()
         setLogs(data.logs || [])
@@ -51,18 +56,18 @@ export default function AuditLogsManager() {
 
   useEffect(() => {
     fetchLogs()
-  }, [page, pageSize, category])
+  }, [page, pageSize, category, dateRange.startDate, dateRange.endDate, appliedSearch])
 
   const handleApplyFilter = (e) => {
     e.preventDefault()
     setPage(1)
-    fetchLogs()
+    setAppliedSearch(search.trim())
   }
 
   const handleResetFilters = () => {
     setSearch('')
-    setStartDate('')
-    setEndDate('')
+    setAppliedSearch('')
+    setDateRange(INITIAL_DATE_RANGE)
     setCategory('all')
     setPage(1)
   }
@@ -131,26 +136,14 @@ export default function AuditLogsManager() {
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-gray-50 px-3 py-1.5 rounded-xl border border-gray-200 text-xs text-apple-muted">
-            <span>From:</span>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="bg-transparent text-apple-ink text-xs focus:outline-none"
-            />
-          </div>
-          <div className="flex items-center gap-1.5 bg-gray-50 px-3 py-1.5 rounded-xl border border-gray-200 text-xs text-apple-muted">
-            <span>To:</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="bg-transparent text-apple-ink text-xs focus:outline-none"
-            />
-          </div>
-        </div>
+        <AdminDateRangeFilter
+          value={dateRange}
+          onChange={(next) => {
+            setDateRange(next)
+            setPage(1)
+          }}
+          ariaLabel="Filter audit logs by time period"
+        />
 
         <div className="flex items-center gap-2">
           <button
@@ -159,7 +152,7 @@ export default function AuditLogsManager() {
           >
             Search
           </button>
-          {(search || startDate || endDate || category !== 'all') && (
+          {(search || appliedSearch || dateRange.preset !== 'all' || dateRange.startDate || dateRange.endDate || category !== 'all') && (
             <button
               type="button"
               onClick={handleResetFilters}

@@ -1,0 +1,21 @@
+# Environment files (kept locally only; never commit or push)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Python / Backend
+backend/venv/
+**/__pycache__/
+*.py[cod]
+backend/temp_receipts/
+backend/temp_reports/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# OS / Editor
+.DS_Store

@@ -10,6 +10,7 @@ APScheduler
 reportlab
 openpyxl
 aiosmtplib
+httpx
 Jinja2
 supabase
 python-jose[cryptography]

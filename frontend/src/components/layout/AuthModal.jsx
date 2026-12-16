@@ -51,18 +51,20 @@ export default function AuthModal() {
   const [loading, setLoading] = useState(false)
   const [resending, setResending] = useState(false)
   const [showPass, setShowPass] = useState(false)
+  const [showConfirmPass, setShowConfirmPass] = useState(false)
   const [otp, setOtp] = useState('')
   const [newPassword, setNewPassword] = useState('')
 
   // OTP Quota & Rate-Limit UI State
   const [cooldownSeconds, setCooldownSeconds] = useState(0)
   const [remainingEmailOtps, setRemainingEmailOtps] = useState(null)
+  const [dailyLimit, setDailyLimit] = useState(100)
   const [dailyLimitReached, setDailyLimitReached] = useState(false)
   const [otpBanner, setOtpBanner] = useState(null)
 
   // Form State
   const [countryIso, setCountryIso] = useState('IN')
-  const [form, setForm] = useState({ fullName: '', age: '', phone: '', email: '', password: '' })
+  const [form, setForm] = useState({ fullName: '', age: '', phone: '', email: '', password: '', confirmPassword: '' })
 
   // Validation & Instant Checks State
   const [errors, setErrors] = useState({})
@@ -81,6 +83,9 @@ export default function AuthModal() {
       const res = await fetch(`${API_BASE}/api/auth/otp-quota-status`)
       if (res.ok) {
         const data = await res.json()
+        if (typeof data.daily_limit === 'number') {
+          setDailyLimit(data.daily_limit)
+        }
         setDailyLimitReached(Boolean(data.daily_limit_reached))
       }
     } catch {}
@@ -91,6 +96,8 @@ export default function AuthModal() {
     if (authModalOpen) {
       setMode(authModalMode)
       setOtpPurpose('signup')
+      setShowPass(false)
+      setShowConfirmPass(false)
       setOtp('')
       setNewPassword('')
       setErrors({})
@@ -259,6 +266,12 @@ export default function AuthModal() {
       }
     }
 
+    if (!form.confirmPassword) {
+      errs.confirmPassword = 'Please confirm your password'
+    } else if (form.confirmPassword !== form.password) {
+      errs.confirmPassword = 'Passwords do not match'
+    }
+
     setErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -281,7 +294,7 @@ export default function AuthModal() {
   const handleSignUp = async (e) => {
     e.preventDefault()
     if (dailyLimitReached) {
-      const msg = "Today's OTP limit (400) is over. Please sign in or try again tomorrow."
+      const msg = `Today's OTP limit (${dailyLimit}) is over. Please sign in or try again tomorrow.`
       setOtpBanner({ type: 'error', message: msg })
       return toast.error(msg)
     }
@@ -426,7 +439,7 @@ export default function AuthModal() {
   const handleForgotPassword = async (e) => {
     e.preventDefault()
     if (dailyLimitReached) {
-      const msg = "Today's OTP limit (400) is over. Please try again tomorrow."
+      const msg = `Today's OTP limit (${dailyLimit}) is over. Please try again tomorrow.`
       setOtpBanner({ type: 'error', message: msg })
       return toast.error(msg)
     }
@@ -584,7 +597,7 @@ export default function AuthModal() {
               </h1>
               <p className="text-xs text-temple-tan mt-1">
                 {mode === 'otp'
-                  ? 'Enter the 6-digit verification code sent from temple Gmail'
+                  ? 'Enter the 6-digit verification code sent to your email'
                   : mode === 'forgot_password_otp'
                   ? 'Enter the 6-digit OTP and choose a new password'
                   : mode === 'signup'
@@ -620,7 +633,7 @@ export default function AuthModal() {
                 <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
                   <AlertCircle size={15} className="shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
                   <div>
-                    <p className="font-bold">Daily OTP Limit Reached (400 / Day)</p>
+                    <p className="font-bold">Daily OTP Limit Reached ({dailyLimit} / Day)</p>
                     <p className="mt-0.5 leading-relaxed">
                       Today&apos;s OTP limit is over. Please{' '}
                       {mode === 'signup' ? 'sign in with an existing account or ' : ''}try again tomorrow.
@@ -629,7 +642,7 @@ export default function AuthModal() {
                 </div>
               )}
 
-              {otpBanner && !(dailyLimitReached && otpBanner.message?.includes('400')) && (
+              {otpBanner && !(dailyLimitReached && otpBanner.message?.includes(String(dailyLimit))) && (
                 <div
                   role="status"
                   className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
@@ -1051,25 +1064,31 @@ export default function AuthModal() {
                         onChange={(e) => {
                           const val = e.target.value.replace(/\s/g, '')
                           setForm((f) => ({ ...f, password: val }))
-                          if (errors.password) setErrors((prev) => ({ ...prev, password: null }))
+                          setErrors((prev) => ({
+                            ...prev,
+                            password: null,
+                            confirmPassword:
+                              prev.confirmPassword && form.confirmPassword === val ? null : prev.confirmPassword,
+                          }))
                         }}
                         required
                         minLength={8}
                         placeholder="Letters, numbers, special characters (no space)"
                         aria-invalid={errors.password ? 'true' : undefined}
                         aria-describedby="auth-signup-password-help"
-                        className={`w-full pr-10 pl-3 py-2.5 rounded-xl border bg-white text-sm focus:ring-2 transition ${
+                        className={`w-full pr-20 pl-3 py-2.5 rounded-xl border bg-white text-sm focus:ring-2 transition ${
                           errors.password ? 'border-red-400 focus:ring-red-200' : 'border-temple-gold/50 focus:ring-temple-saffron/30'
                         }`}
                       />
                       <button
                         type="button"
                         onClick={() => setShowPass((s) => !s)}
-                        aria-label={showPass ? 'Hide password' : 'Show password'}
+                        aria-label={showPass ? 'Hide password' : 'View password'}
                         aria-pressed={showPass}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-temple-tan hover:text-temple-brown"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg bg-temple-cream hover:bg-amber-100 text-temple-brown border border-temple-gold/40 transition"
                       >
-                        {showPass ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                        {showPass ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                        <span>{showPass ? 'Hide' : 'View'}</span>
                       </button>
                     </div>
                     {errors.password ? (
@@ -1077,6 +1096,72 @@ export default function AuthModal() {
                     ) : (
                       <p id="auth-signup-password-help" className="text-[10px] text-apple-muted">
                         Minimum 8 characters. Must contain letters, numbers &amp; special characters without spaces.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Confirm Password Field */}
+                  <div className="space-y-1">
+                    <label htmlFor="auth-signup-confirm-password" className="text-xs font-semibold text-temple-brown">
+                      Confirm Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="auth-signup-confirm-password"
+                        name="confirmPassword"
+                        type={showConfirmPass ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={form.confirmPassword}
+                        onChange={(e) => {
+                          const val = e.target.value.replace(/\s/g, '')
+                          setForm((f) => ({ ...f, confirmPassword: val }))
+                          setErrors((prev) => ({
+                            ...prev,
+                            confirmPassword: null,
+                          }))
+                        }}
+                        onBlur={() => {
+                          if (form.confirmPassword && form.confirmPassword !== form.password) {
+                            setErrors((prev) => ({ ...prev, confirmPassword: 'Passwords do not match' }))
+                          }
+                        }}
+                        required
+                        minLength={8}
+                        placeholder="Re-enter your password"
+                        aria-invalid={errors.confirmPassword ? 'true' : undefined}
+                        aria-describedby="auth-signup-confirm-password-help"
+                        className={`w-full pr-20 pl-3 py-2.5 rounded-xl border bg-white text-sm focus:ring-2 transition ${
+                          errors.confirmPassword
+                            ? 'border-red-400 focus:ring-red-200'
+                            : form.confirmPassword && form.confirmPassword === form.password
+                            ? 'border-temple-green focus:ring-temple-green/20'
+                            : 'border-temple-gold/50 focus:ring-temple-saffron/30'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPass((s) => !s)}
+                        aria-label={showConfirmPass ? 'Hide confirm password' : 'View confirm password'}
+                        aria-pressed={showConfirmPass}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg bg-temple-cream hover:bg-amber-100 text-temple-brown border border-temple-gold/40 transition"
+                      >
+                        {showConfirmPass ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                        <span>{showConfirmPass ? 'Hide' : 'View'}</span>
+                      </button>
+                    </div>
+                    {errors.confirmPassword ? (
+                      <p id="auth-signup-confirm-password-help" className="text-[11px] text-red-600 font-medium flex items-center gap-1">
+                        <AlertCircle size={12} aria-hidden="true" />
+                        <span>{errors.confirmPassword}</span>
+                      </p>
+                    ) : form.confirmPassword && form.confirmPassword === form.password ? (
+                      <p id="auth-signup-confirm-password-help" className="text-[11px] text-temple-green font-medium flex items-center gap-1">
+                        <CheckCircle2 size={12} aria-hidden="true" />
+                        <span>Passwords match</span>
+                      </p>
+                    ) : (
+                      <p id="auth-signup-confirm-password-help" className="text-[10px] text-apple-muted">
+                        Re-enter the same password to confirm.
                       </p>
                     )}
                   </div>

@@ -2,18 +2,18 @@ import React, { useState, useEffect } from 'react'
 import { Loader2, Download, TrendingUp, Users, Calendar, Banknote, FileText, XCircle, FileSpreadsheet } from 'lucide-react'
 import { supabase } from '../../lib/supabaseClient'
 import { toast } from 'sonner'
+import AdminDateRangeFilter, { INITIAL_DATE_RANGE, getDateRangeLabel } from '../../components/admin/AdminDateRangeFilter'
 
 export default function ReportsManager() {
   const [metrics, setMetrics] = useState(null)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
   
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [dateRange, setDateRange] = useState(INITIAL_DATE_RANGE)
 
   useEffect(() => {
     fetchMetrics()
-  }, [startDate, endDate])
+  }, [dateRange.startDate, dateRange.endDate])
 
   const fetchMetrics = async () => {
     setLoading(true)
@@ -21,8 +21,8 @@ export default function ReportsManager() {
       const { data: session } = await supabase.auth.getSession()
       
       const params = new URLSearchParams()
-      if (startDate) params.append('start_date', startDate)
-      if (endDate) params.append('end_date', endDate)
+      if (dateRange.startDate) params.append('start_date', dateRange.startDate)
+      if (dateRange.endDate) params.append('end_date', dateRange.endDate)
 
       const res = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/reports/metrics?${params.toString()}`, {
         headers: { 'Authorization': `Bearer ${session?.session?.access_token}` }
@@ -48,8 +48,8 @@ export default function ReportsManager() {
       
       const params = new URLSearchParams()
       params.append('type', type)
-      if (startDate) params.append('start_date', startDate)
-      if (endDate) params.append('end_date', endDate)
+      if (dateRange.startDate) params.append('start_date', dateRange.startDate)
+      if (dateRange.endDate) params.append('end_date', dateRange.endDate)
 
       const endpoint =
         format === 'pdf'
@@ -86,7 +86,7 @@ export default function ReportsManager() {
           action_type: `EXPORT_${format.toUpperCase()}`,
           entity_type: "report",
           entity_id: type,
-          details: { format, start_date: startDate, end_date: endDate }
+          details: { format, preset: dateRange.preset, start_date: dateRange.startDate, end_date: dateRange.endDate }
         })
       })
 
@@ -104,16 +104,11 @@ export default function ReportsManager() {
           <h2 className="text-2xl font-display font-bold text-apple-ink">Reports & Analytics</h2>
           <p className="text-sm text-apple-muted mt-1">Detailed metrics and data exports for the temple.</p>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex flex-col">
-            <label className="text-[10px] font-semibold text-apple-muted uppercase tracking-wider mb-1">From Date</label>
-            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-sm outline-none" />
-          </div>
-          <div className="flex flex-col">
-            <label className="text-[10px] font-semibold text-apple-muted uppercase tracking-wider mb-1">To Date</label>
-            <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-sm outline-none" />
-          </div>
-        </div>
+        <AdminDateRangeFilter
+          value={dateRange}
+          onChange={setDateRange}
+          ariaLabel="Filter reports by time period"
+        />
       </div>
 
       <div className="bg-white border border-gray-100 rounded-2xl shadow-sm p-4 flex flex-wrap gap-4 items-center justify-between">
@@ -150,7 +145,7 @@ export default function ReportsManager() {
           <div className="bg-white border border-gray-100 rounded-2xl p-5 shadow-sm lg:col-span-2">
             <div className="flex items-center gap-3 mb-2">
               <div className="w-8 h-8 rounded-full bg-temple-green/10 flex items-center justify-center text-temple-green"><TrendingUp size={16} /></div>
-              <p className="text-sm font-medium text-apple-muted">Total Revenue (Filtered)</p>
+              <p className="text-sm font-medium text-apple-muted">Total Revenue ({getDateRangeLabel(dateRange)})</p>
             </div>
             <p className="text-3xl font-display font-bold text-apple-ink">₹{(metrics?.total_revenue || 0).toLocaleString('en-IN')}</p>
           </div>

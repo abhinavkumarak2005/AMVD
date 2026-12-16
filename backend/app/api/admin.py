@@ -20,6 +20,31 @@ import pytz
 
 router = APIRouter()
 
+
+def _build_ist_date_filter(
+    start_date: Optional[str],
+    end_date: Optional[str],
+    column: str = "t.created_at",
+    start_idx: int = 1,
+):
+    """Build SQL IST date bounds clause and asyncpg parameter list for optional start/end YYYY-MM-DD."""
+    date_filter = ""
+    args = []
+    ist = pytz.timezone("Asia/Kolkata")
+    if start_date:
+        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        date_filter += f" AND {column} >= ${start_idx + len(args)}"
+        args.append(dt_start)
+    if end_date:
+        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(
+            hour=23, minute=59, second=59, microsecond=999999
+        )
+        date_filter += f" AND {column} <= ${start_idx + len(args)}"
+        args.append(dt_end)
+    return date_filter, args
+
 @router.get("/my_permissions")
 async def get_my_permissions(user_id: str = Depends(get_current_user), db: Connection = Depends(get_db)):
     perms = await get_user_permissions(user_id, db)
@@ -70,13 +95,10 @@ async def get_bookings(
     args = []
     idx = 1
 
-    if start_date and end_date:
-        ist = pytz.timezone('Asia/Kolkata')
-        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0)
-        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59)
-        query += f" AND b.created_at >= ${idx} AND b.created_at <= ${idx+1}"
-        args.extend([dt_start, dt_end])
-        idx += 2
+    date_clause, date_args = _build_ist_date_filter(start_date, end_date, column="b.created_at", start_idx=idx)
+    query += date_clause
+    args.extend(date_args)
+    idx += len(date_args)
 
     if phone:
         clean_digits = re.sub(r"\D", "", phone)
@@ -739,14 +761,9 @@ async def get_dashboard_metrics(
     db: Connection = Depends(get_db), 
     admin_id: str = Depends(get_current_admin)
 ):
-    date_filter = ""
-    args = []
-    if start_date and end_date:
-        ist = pytz.timezone('Asia/Kolkata')
-        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0)
-        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59)
-        date_filter = "WHERE created_at >= $1 AND created_at <= $2"
-        args = [dt_start, dt_end]
+    plain_filter, plain_args = _build_ist_date_filter(start_date, end_date, column="created_at")
+    booking_filter, booking_args = _build_ist_date_filter(start_date, end_date, column="b.created_at")
+    donation_filter, donation_args = _build_ist_date_filter(start_date, end_date, column="d.created_at")
 
     # Bookings metrics
     bookings_stats = await db.fetchrow(f"""
@@ -754,8 +771,8 @@ async def get_dashboard_metrics(
             COUNT(id) as total_bookings,
             COALESCE(SUM(CASE WHEN status = 'confirmed' THEN amount_rupees ELSE 0 END), 0) as total_revenue
         FROM bookings
-        {date_filter}
-    """, *args)
+        WHERE 1=1{plain_filter}
+    """, *plain_args)
 
     # Donations metrics
     donations_stats = await db.fetchrow(f"""
@@ -763,32 +780,36 @@ async def get_dashboard_metrics(
             COUNT(id) as donations_count,
             COALESCE(SUM(CASE WHEN status = 'success' THEN amount_rupees ELSE 0 END), 0) as total_donations
         FROM e_undiyal_transactions
-        {date_filter.replace('created_at', 'created_at')}
-    """, *args)
+        WHERE 1=1{plain_filter}
+    """, *plain_args)
 
     # Occupancy rate (mock for now)
     occupancy_rate = "85%"
 
     # Recent bookings
     recent_bookings = await db.fetch(f"""
-        SELECT b.id, b.date, b.session, b.status, s.name as service_name, u.full_name as user_name
+        SELECT b.id, b.date, b.session, b.status,
+               COALESCE(s.name, 'Temple Seva') as service_name,
+               COALESCE(u.full_name, 'Devotee') as user_name
         FROM bookings b
-        JOIN services s ON b.service_id = s.id
-        JOIN users u ON b.user_id = u.id
-        {date_filter.replace('created_at', 'b.created_at')}
+        LEFT JOIN services s ON b.service_id = s.id
+        LEFT JOIN users u ON b.user_id = u.id
+        WHERE 1=1{booking_filter}
         ORDER BY b.created_at DESC
-        LIMIT 5
-    """, *args)
+        LIMIT 50
+    """, *booking_args)
 
     # Recent donations
     recent_donations = await db.fetch(f"""
-        SELECT d.id, d.amount_rupees, d.reference, u.full_name as user_name, d.created_at
+        SELECT d.id, d.amount_rupees, d.reference,
+               COALESCE(u.full_name, 'Anonymous Devotee') as user_name,
+               d.created_at
         FROM e_undiyal_transactions d
-        JOIN users u ON d.user_id = u.id
-        {date_filter.replace('created_at', 'd.created_at')}
+        LEFT JOIN users u ON d.user_id = u.id
+        WHERE 1=1{donation_filter}
         ORDER BY d.created_at DESC
-        LIMIT 5
-    """, *args)
+        LIMIT 50
+    """, *donation_args)
 
     return {
         "revenue": bookings_stats['total_revenue'],
@@ -798,6 +819,74 @@ async def get_dashboard_metrics(
         "total_donations": donations_stats['total_donations'],
         "recent_bookings": [dict(r) for r in recent_bookings],
         "recent_donations": [{**dict(r), "created_at": r["created_at"].isoformat()} for r in recent_donations]
+    }
+
+
+@router.get("/email-quota")
+async def get_admin_email_quota(
+    db: Connection = Depends(get_db),
+    admin_id: str = Depends(get_current_admin),
+):
+    from datetime import timezone
+    from app.core.config import settings
+    from app.services.email_service import fetch_resend_live_usage
+
+    now_utc = datetime.now(timezone.utc)
+    today_utc = now_utc.date()
+    month_start = today_utc.replace(day=1)
+
+    db_otp_today = int(
+        await db.fetchval(
+            "SELECT COALESCE(otp_count, 0) FROM public.email_daily_quota WHERE quota_date = $1",
+            today_utc,
+        )
+        or 0
+    )
+    db_otp_month = int(
+        await db.fetchval(
+            "SELECT COALESCE(SUM(otp_count), 0)::int FROM public.email_daily_quota WHERE quota_date >= $1",
+            month_start,
+        )
+        or 0
+    )
+
+    resend_live = await fetch_resend_live_usage()
+    monthly_limit = settings.EMAIL_MONTHLY_LIMIT
+    daily_otp_limit = settings.OTP_DAILY_LIMIT
+
+    if resend_live.get("available"):
+        monthly_sent = int(resend_live["monthly_sent"])
+        daily_emails_sent = int(resend_live["daily_emails_sent"])
+    else:
+        monthly_sent = db_otp_month
+        daily_emails_sent = db_otp_today
+
+    monthly_remaining = max(0, monthly_limit - monthly_sent)
+    daily_otp_remaining = max(0, daily_otp_limit - db_otp_today, )
+    # Also ensure daily remaining reflects Resend's 100/day total email ceiling
+    if resend_live.get("available"):
+        daily_otp_remaining = min(daily_otp_remaining, max(0, daily_otp_limit - daily_emails_sent))
+
+    sender = (
+        settings.RESEND_FROM_EMAIL
+        or settings.SMTP_FROM_EMAIL
+        or settings.SMTP_USER
+        or "onboarding@resend.dev"
+    )
+    return {
+        "provider": "resend_https" if settings.RESEND_API_KEY else "smtp",
+        "sender": sender,
+        "domain": resend_live.get("domain", sender.split("@")[-1]),
+        "domain_status": resend_live.get("domain_status", "unknown"),
+        "source": resend_live.get("source", "database"),
+        "month_label": now_utc.strftime("%B %Y (UTC)"),
+        "monthly_limit": monthly_limit,
+        "monthly_sent": monthly_sent,
+        "monthly_remaining": monthly_remaining,
+        "daily_otp_limit": daily_otp_limit,
+        "daily_otp_sent": db_otp_today,
+        "daily_emails_sent": daily_emails_sent,
+        "daily_otp_remaining": daily_otp_remaining,
     }
 
 # --- DONATIONS ---
@@ -814,9 +903,11 @@ async def get_donations(
     query = """
         SELECT d.id, d.reference, d.amount_rupees, d.status, d.created_at::text, d.notes,
                d.razorpay_order_id, d.razorpay_payment_id,
-               u.full_name as user_name, u.email as user_email, u.phone as user_phone
+               COALESCE(u.full_name, 'Anonymous Devotee') as user_name,
+               COALESCE(u.email, '') as user_email,
+               COALESCE(u.phone, '') as user_phone
         FROM e_undiyal_transactions d
-        JOIN users u ON d.user_id = u.id
+        LEFT JOIN users u ON d.user_id = u.id
         WHERE 1=1
     """
     args = []
@@ -825,13 +916,10 @@ async def get_donations(
     # Auto-cancel old initiated donations
     await db.execute("UPDATE e_undiyal_transactions SET status = 'cancelled' WHERE status = 'initiated' AND created_at < NOW() - INTERVAL '15 minutes'")
     
-    if start_date and end_date:
-        ist = pytz.timezone('Asia/Kolkata')
-        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0)
-        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59)
-        query += f" AND d.created_at >= ${idx} AND d.created_at <= ${idx+1}"
-        args.extend([dt_start, dt_end])
-        idx += 2
+    date_clause, date_args = _build_ist_date_filter(start_date, end_date, column="d.created_at", start_idx=idx)
+    query += date_clause
+    args.extend(date_args)
+    idx += len(date_args)
         
     if phone:
         query += f" AND u.phone ILIKE ${idx}"
@@ -893,17 +981,12 @@ async def get_audit_logs(
         args.append(f"%{search}%")
         idx += 1
         
-    if start_date:
-        query += f" AND created_at >= ${idx}::timestamptz"
-        count_query += f" AND created_at >= ${idx}::timestamptz"
-        args.append(f"{start_date} 00:00:00+05:30")
-        idx += 1
-        
-    if end_date:
-        query += f" AND created_at <= ${idx}::timestamptz"
-        count_query += f" AND created_at <= ${idx}::timestamptz"
-        args.append(f"{end_date} 23:59:59+05:30")
-        idx += 1
+    date_clause, date_args = _build_ist_date_filter(start_date, end_date, column="created_at", start_idx=idx)
+    if date_clause:
+        query += date_clause
+        count_query += date_clause
+        args.extend(date_args)
+        idx += len(date_args)
         
     if category == 'devotee':
         query += f" AND (user_role = 'devotee' OR action_type IN ('PAGE_VISIT', 'LOGIN', 'LOGOUT'))"
@@ -1048,38 +1131,20 @@ async def get_report_metrics(
     db: Connection = Depends(get_db), 
     admin_id: str = Depends(require_permission('view_reports'))
 ):
-    date_filter_e = ""
-    date_filter_b = ""
-    args_e = []
-    args_b = []
-    
-    if start_date:
-        ist = pytz.timezone('Asia/Kolkata')
-        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0)
-        date_filter_e += f" AND created_at >= ${len(args_e) + 1}"
-        date_filter_b += f" AND created_at >= ${len(args_b) + 1}"
-        args_e.append(dt_start)
-        args_b.append(dt_start)
-    if end_date:
-        ist = pytz.timezone('Asia/Kolkata')
-        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59)
-        date_filter_e += f" AND created_at <= ${len(args_e) + 1}"
-        date_filter_b += f" AND created_at <= ${len(args_b) + 1}"
-        args_e.append(dt_end)
-        args_b.append(dt_end)
+    date_filter, date_args = _build_ist_date_filter(start_date, end_date, column="created_at")
 
     # Donations
-    total_donations = await db.fetchval(f"SELECT COALESCE(SUM(amount_rupees), 0) FROM e_undiyal_transactions WHERE status = 'success'{date_filter_e}", *args_e)
-    donors_count = await db.fetchval(f"SELECT COUNT(DISTINCT user_id) FROM e_undiyal_transactions WHERE status = 'success'{date_filter_e}", *args_e)
-    total_donations_count = await db.fetchval(f"SELECT COUNT(*) FROM e_undiyal_transactions WHERE status = 'success'{date_filter_e}", *args_e)
+    total_donations = await db.fetchval(f"SELECT COALESCE(SUM(amount_rupees), 0) FROM e_undiyal_transactions WHERE status = 'success'{date_filter}", *date_args)
+    donors_count = await db.fetchval(f"SELECT COUNT(DISTINCT user_id) FROM e_undiyal_transactions WHERE status = 'success'{date_filter}", *date_args)
+    total_donations_count = await db.fetchval(f"SELECT COUNT(*) FROM e_undiyal_transactions WHERE status = 'success'{date_filter}", *date_args)
 
     # Bookings
-    total_bookings = await db.fetchval(f"SELECT COALESCE(SUM(amount_rupees), 0) FROM bookings WHERE status = 'confirmed'{date_filter_b}", *args_b)
-    bookings_count = await db.fetchval(f"SELECT COUNT(*) FROM bookings WHERE status = 'confirmed'{date_filter_b}", *args_b)
-    cancelled_bookings_count = await db.fetchval(f"SELECT COUNT(*) FROM bookings WHERE status = 'cancelled'{date_filter_b}", *args_b)
+    total_bookings = await db.fetchval(f"SELECT COALESCE(SUM(amount_rupees), 0) FROM bookings WHERE status = 'confirmed'{date_filter}", *date_args)
+    bookings_count = await db.fetchval(f"SELECT COUNT(*) FROM bookings WHERE status = 'confirmed'{date_filter}", *date_args)
+    cancelled_bookings_count = await db.fetchval(f"SELECT COUNT(*) FROM bookings WHERE status = 'cancelled'{date_filter}", *date_args)
     
-    # Today's Revenue (independent of filters, for the "Today's Revenue" card if needed)
-    today = datetime.now().date()
+    # Today's Revenue in IST (independent of date filters)
+    today = datetime.now(pytz.timezone("Asia/Kolkata")).replace(hour=0, minute=0, second=0, microsecond=0)
     today_donations = await db.fetchval("SELECT COALESCE(SUM(amount_rupees), 0) FROM e_undiyal_transactions WHERE status = 'success' AND created_at >= $1", today)
     today_bookings = await db.fetchval("SELECT COALESCE(SUM(amount_rupees), 0) FROM bookings WHERE status = 'confirmed' AND created_at >= $1", today)
 
@@ -1093,20 +1158,6 @@ async def get_report_metrics(
         "cancelled_bookings_count": cancelled_bookings_count,
         "today_revenue": today_donations + today_bookings
     }
-
-def _build_ist_date_filter(start_date: Optional[str], end_date: Optional[str]):
-    date_filter = ""
-    args = []
-    ist = pytz.timezone("Asia/Kolkata")
-    if start_date:
-        dt_start = ist.localize(datetime.strptime(start_date, "%Y-%m-%d")).replace(hour=0, minute=0, second=0, microsecond=0)
-        date_filter += f" AND t.created_at >= ${len(args) + 1}"
-        args.append(dt_start)
-    if end_date:
-        dt_end = ist.localize(datetime.strptime(end_date, "%Y-%m-%d")).replace(hour=23, minute=59, second=59, microsecond=999999)
-        date_filter += f" AND t.created_at <= ${len(args) + 1}"
-        args.append(dt_end)
-    return date_filter, args
 
 
 def _format_ist_timestamp(ts: Any) -> str:
