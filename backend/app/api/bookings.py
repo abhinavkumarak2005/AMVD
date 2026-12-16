@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from asyncpg import Connection
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import uuid
 import os
 from io import BytesIO
@@ -276,8 +276,9 @@ async def hold_slot(req: HoldRequest, db: Connection = Depends(get_db)):
         if available < req.slot_capacity:
             raise HTTPException(status_code=400, detail=f"Not enough capacity. Only {available} available.")
 
-        # Hold the slot
-        hold_expires_at = datetime.now() + timedelta(minutes=10)
+        # Hold the slot in UTC (timezone-aware so PostgreSQL TIMESTAMPTZ & browser ISO parsing match)
+        now_utc = datetime.now(timezone.utc)
+        hold_expires_at = now_utc + timedelta(minutes=10)
         
         # Insert into booking_holds
         hold_id = await db.fetchval(
@@ -299,15 +300,31 @@ async def hold_slot(req: HoldRequest, db: Connection = Depends(get_db)):
             req.slot_capacity, slot['id']
         )
         
-        return HoldResponse(hold_id=str(hold_id), expires_at=hold_expires_at.isoformat())
+        return HoldResponse(
+            hold_id=str(hold_id),
+            expires_at=hold_expires_at.isoformat(),
+            server_now=now_utc.isoformat(),
+        )
 @router.post("/extend_hold")
 async def extend_hold(req: ExtendHoldRequest, db: Connection = Depends(get_db)):
     # Add 5 minutes to hold
-    await db.execute(
-        "UPDATE booking_holds SET expires_at = expires_at + interval '5 minutes' WHERE id = $1 AND is_released = false",
+    now_utc = datetime.now(timezone.utc)
+    row = await db.fetchrow(
+        "UPDATE booking_holds SET expires_at = expires_at + interval '5 minutes' WHERE id = $1 AND is_released = false RETURNING expires_at",
         req.hold_id
     )
-    return {"status": "extended"}
+    raw_exp = row["expires_at"] if row else None
+    if raw_exp is not None:
+        if raw_exp.tzinfo is None:
+            raw_exp = raw_exp.replace(tzinfo=timezone.utc)
+        expires_at_iso = raw_exp.astimezone(timezone.utc).isoformat()
+    else:
+        expires_at_iso = (now_utc + timedelta(minutes=5)).isoformat()
+    return {
+        "status": "extended",
+        "expires_at": expires_at_iso,
+        "server_now": now_utc.isoformat(),
+    }
 
 @router.post("/release_hold")
 async def release_hold(req: ReleaseHoldRequest, db: Connection = Depends(get_db)):

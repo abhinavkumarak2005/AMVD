@@ -549,7 +549,8 @@ export default function BookingFlow() {
         serviceId,
         date: formData.date,
         session: formData.session,
-        expiresAt: data.expires_at
+        expiresAt: data.expires_at,
+        serverNow: data.server_now,
       }
       holdRef.current = nextHold
       setHold(nextHold)
@@ -594,9 +595,14 @@ export default function BookingFlow() {
       })
 
       try {
-        await api.post('/api/bookings/extend_hold', { hold_id: hold.holdId })
-        const newExpiresAt = new Date(new Date(hold.expiresAt).getTime() + 5 * 60000).toISOString()
-        setHold({ ...hold, expiresAt: newExpiresAt })
+        const extRes = await api.post('/api/bookings/extend_hold', { hold_id: hold.holdId })
+        if (extRes.data?.expires_at) {
+          setHold({
+            ...hold,
+            expiresAt: extRes.data.expires_at,
+            serverNow: extRes.data.server_now,
+          })
+        }
       } catch (e) {}
 
       const rzp = new window.Razorpay({

@@ -117,6 +117,27 @@ export const useNoticeStore = create((set) => ({
   dismiss: (id) => set((s) => ({ dismissed: [...s.dismissed, id] })),
 }))
 
+function parseHoldIsoMs(raw) {
+  if (!raw || typeof raw !== 'string') return Number.NaN
+  const trimmed = raw.trim()
+  const hasTimezone = /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed)
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1'].includes(window.location.hostname)
+  const normalized = !hasTimezone && !isLocalHost ? `${trimmed}Z` : trimmed
+  return new Date(normalized).getTime()
+}
+
+function resolveHoldExpiryMs(hold) {
+  const expMs = parseHoldIsoMs(hold?.expiresAt)
+  const serverNowMs = parseHoldIsoMs(hold?.serverNow)
+  if (Number.isFinite(expMs) && Number.isFinite(serverNowMs)) {
+    return Date.now() + Math.max(0, expMs - serverNowMs)
+  }
+  if (Number.isFinite(expMs)) return expMs
+  return Date.now() + 10 * 60 * 1000
+}
+
 // ── Booking Hold Store ───────────────────────────────────────────────────
 export const useBookingStore = create((set, get) => ({
   hold: null,
@@ -127,18 +148,22 @@ export const useBookingStore = create((set, get) => ({
   setHold: (hold) => {
     const old = get().timerInterval
     if (old) clearInterval(old)
-    const expiresAt = new Date(hold.expiresAt).getTime()
-    const tick = () => {
+    const expiresAt = resolveHoldExpiryMs(hold)
+    const initialSecs = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
+    if (initialSecs === 0) {
+      set({ hold: null, secondsLeft: 0, timerInterval: null })
+      return
+    }
+    set({ hold, secondsLeft: initialSecs })
+    const interval = setInterval(() => {
       const secs = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
       set({ secondsLeft: secs })
       if (secs === 0) {
         clearInterval(get().timerInterval)
         set({ hold: null, timerInterval: null })
       }
-    }
-    tick()
-    const interval = setInterval(tick, 1000)
-    set({ hold, timerInterval: interval })
+    }, 1000)
+    set({ timerInterval: interval })
   },
 
   clearHold: () => {

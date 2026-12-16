@@ -57,6 +57,7 @@ class HoldRequest(BaseModel):
 class HoldResponse(BaseModel):
     hold_id: str
     expires_at: str
+    server_now: Optional[str] = None
 
 class CreateBookingRequest(BaseModel):
     service_id: str
