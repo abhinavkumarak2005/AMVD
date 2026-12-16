@@ -14,6 +14,7 @@ from app.schemas.booking import HoldRequest, HoldResponse, CreateBookingRequest,
 from app.services.razorpay_client import client as razorpay_client
 from app.services.pdf_generator import generate_receipt_pdf
 from app.services.email_service import send_email
+from app.services.hold_cleanup import sync_expired_holds
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -56,6 +57,8 @@ async def get_availability(service_id: str, date: str, db: Connection = Depends(
         parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD")
+
+    await sync_expired_holds(db, service_id=service_id)
 
     service = await db.fetchrow("SELECT slot_capacity, sessions::text AS sessions_text FROM services WHERE id = $1", service_id)
     if not service:
@@ -115,6 +118,7 @@ async def get_month_availability(
     db: Connection = Depends(get_db)
 ):
     import calendar
+    await sync_expired_holds(db, service_id=service_id)
     service = await db.fetchrow(
         "SELECT id, slot_capacity, available_days::text AS available_days_text, sessions::text AS sessions_text FROM services WHERE id = $1", 
         service_id
@@ -271,10 +275,20 @@ async def hold_slot(req: HoldRequest, db: Connection = Depends(get_db)):
                 req.service_id, req.date, req.session
             )
 
-        # Check capacity
-        available = slot['total_capacity'] - (slot['confirmed_count'] + slot['pending_count'])
+        # Check capacity against confirmed bookings + live active holds (after releasing expired holds)
+        await sync_expired_holds(db, service_id=req.service_id)
+        live_pending = await db.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM booking_holds
+            WHERE service_id = $1 AND date = $2 AND session = $3
+              AND is_released = false AND expires_at > NOW()
+            """,
+            req.service_id, req.date, req.session,
+        ) or 0
+        available = slot['total_capacity'] - (slot['confirmed_count'] + live_pending)
         if available < req.slot_capacity:
-            raise HTTPException(status_code=400, detail=f"Not enough capacity. Only {available} available.")
+            raise HTTPException(status_code=400, detail=f"Not enough capacity. Only {max(0, available)} available.")
 
         # Hold the slot in UTC (timezone-aware so PostgreSQL TIMESTAMPTZ & browser ISO parsing match)
         now_utc = datetime.now(timezone.utc)
@@ -290,14 +304,14 @@ async def hold_slot(req: HoldRequest, db: Connection = Depends(get_db)):
             req.service_id, req.user_id, req.date, req.session, hold_expires_at
         )
         
-        # Increment pending_count
+        # Keep pending_count synced to live active holds
         await db.execute(
             """
             UPDATE slot_inventory 
-            SET pending_count = pending_count + $1
+            SET pending_count = $1
             WHERE id = $2
             """,
-            req.slot_capacity, slot['id']
+            live_pending + req.slot_capacity, slot['id']
         )
         
         return HoldResponse(
@@ -328,17 +342,20 @@ async def extend_hold(req: ExtendHoldRequest, db: Connection = Depends(get_db)):
 
 @router.post("/release_hold")
 async def release_hold(req: ReleaseHoldRequest, db: Connection = Depends(get_db)):
+    try:
+        uuid.UUID(req.hold_id)
+    except ValueError:
+        return {"status": "released"}
+
     async with db.transaction():
         hold = await db.fetchrow(
-            "SELECT service_id, date, session, is_released FROM booking_holds WHERE id = $1 FOR UPDATE", 
-            req.hold_id
+            "SELECT service_id, date, session, is_released FROM booking_holds WHERE id = $1 FOR UPDATE",
+            req.hold_id,
         )
-        if hold and not hold['is_released']:
-            await db.execute("UPDATE booking_holds SET is_released = true WHERE id = $1", req.hold_id)
-            await db.execute(
-                "UPDATE slot_inventory SET pending_count = GREATEST(pending_count - 1, 0) WHERE service_id = $1 AND date = $2 AND session = $3",
-                hold['service_id'], hold['date'], hold['session']
-            )
+        if hold:
+            if not hold['is_released']:
+                await db.execute("UPDATE booking_holds SET is_released = true WHERE id = $1", req.hold_id)
+            await sync_expired_holds(db, service_id=str(hold['service_id']))
     return {"status": "released"}
 
 @router.post("/create", response_model=CreateBookingResponse)
@@ -456,13 +473,20 @@ async def verify_booking(req: VerifyBookingRequest, background_tasks: Background
             payment_record['booking_id']
         )
         
-        booking = await db.fetchrow("SELECT service_id, date, session, num_persons, user_id, reference, amount_rupees FROM bookings WHERE id = $1", payment_record['booking_id'])
+        booking = await db.fetchrow("SELECT service_id, date, session, num_persons, user_id, reference, amount_rupees, hold_id FROM bookings WHERE id = $1", payment_record['booking_id'])
         if booking:
+            if booking['hold_id']:
+                await db.execute("UPDATE booking_holds SET is_released = true WHERE id = $1", booking['hold_id'])
             await db.execute(
                 """
                 UPDATE slot_inventory 
-                SET pending_count = GREATEST(0, pending_count - $1),
-                    confirmed_count = confirmed_count + $1
+                SET confirmed_count = confirmed_count + $1,
+                    pending_count = COALESCE((
+                        SELECT COUNT(*)
+                        FROM booking_holds bh
+                        WHERE bh.service_id = $2 AND bh.date = $3 AND bh.session = $4
+                          AND bh.is_released = false AND bh.expires_at > NOW()
+                    ), 0)
                 WHERE service_id = $2 AND date = $3 AND session = $4
                 """,
                 booking['num_persons'], booking['service_id'], booking['date'], booking['session']
@@ -586,13 +610,20 @@ async def razorpay_webhook(request: Request, background_tasks: BackgroundTasks, 
                         payment_record['booking_id']
                     )
                     
-                    booking = await db.fetchrow("SELECT service_id, date, session, num_persons, user_id, reference, amount_rupees FROM bookings WHERE id = $1", payment_record['booking_id'])
+                    booking = await db.fetchrow("SELECT service_id, date, session, num_persons, user_id, reference, amount_rupees, hold_id FROM bookings WHERE id = $1", payment_record['booking_id'])
                     if booking:
+                        if booking['hold_id']:
+                            await db.execute("UPDATE booking_holds SET is_released = true WHERE id = $1", booking['hold_id'])
                         await db.execute(
                             """
                             UPDATE slot_inventory 
-                            SET pending_count = GREATEST(0, pending_count - $1),
-                                confirmed_count = confirmed_count + $1
+                            SET confirmed_count = confirmed_count + $1,
+                                pending_count = COALESCE((
+                                    SELECT COUNT(*)
+                                    FROM booking_holds bh
+                                    WHERE bh.service_id = $2 AND bh.date = $3 AND bh.session = $4
+                                      AND bh.is_released = false AND bh.expires_at > NOW()
+                                ), 0)
                             WHERE service_id = $2 AND date = $3 AND session = $4
                             """,
                             booking['num_persons'], booking['service_id'], booking['date'], booking['session']

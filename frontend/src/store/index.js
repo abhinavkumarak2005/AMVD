@@ -144,23 +144,33 @@ export const useBookingStore = create((set, get) => ({
   secondsLeft: 0,
   timerInterval: null,
   leaveHandler: null,
+  onExpireHandler: null,
 
-  setHold: (hold) => {
+  setHold: (hold, onExpire) => {
     const old = get().timerInterval
     if (old) clearInterval(old)
+    const nextExpireHandler = typeof onExpire === 'function' ? onExpire : get().onExpireHandler
     const expiresAt = resolveHoldExpiryMs(hold)
     const initialSecs = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
     if (initialSecs === 0) {
-      set({ hold: null, secondsLeft: 0, timerInterval: null })
+      set({ hold: null, secondsLeft: 0, timerInterval: null, onExpireHandler: null })
+      if (hold?.holdId && typeof nextExpireHandler === 'function') {
+        nextExpireHandler(hold)
+      }
       return
     }
-    set({ hold, secondsLeft: initialSecs })
+    set({ hold, secondsLeft: initialSecs, onExpireHandler: nextExpireHandler || null })
     const interval = setInterval(() => {
       const secs = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
       set({ secondsLeft: secs })
       if (secs === 0) {
+        const expiredHold = get().hold || hold
+        const handler = get().onExpireHandler
         clearInterval(get().timerInterval)
-        set({ hold: null, timerInterval: null })
+        set({ hold: null, timerInterval: null, onExpireHandler: null })
+        if (expiredHold?.holdId && typeof handler === 'function') {
+          handler(expiredHold)
+        }
       }
     }, 1000)
     set({ timerInterval: interval })
@@ -169,7 +179,7 @@ export const useBookingStore = create((set, get) => ({
   clearHold: () => {
     const old = get().timerInterval
     if (old) clearInterval(old)
-    set({ hold: null, secondsLeft: 0, timerInterval: null })
+    set({ hold: null, secondsLeft: 0, timerInterval: null, onExpireHandler: null })
   },
 
   setLeaveHandler: (fn) => set({ leaveHandler: fn }),

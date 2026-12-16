@@ -155,17 +155,41 @@ export default function BookingFlow() {
 
   const holdRef = useRef(hold)
   const isBookedRef = useRef(isBooked)
+  const currentMonthRef = useRef(currentCalendarMonth)
+  const selectedDateRef = useRef(formData.date)
+  const selectedSessionRef = useRef(formData.session)
+
   useEffect(() => {
     holdRef.current = hold
     isBookedRef.current = isBooked
   }, [hold, isBooked])
 
+  useEffect(() => {
+    currentMonthRef.current = currentCalendarMonth
+    selectedDateRef.current = formData.date
+    selectedSessionRef.current = formData.session
+  }, [currentCalendarMonth, formData.date, formData.session])
+
   const releaseHoldBeacon = useCallback(() => {
     const h = holdRef.current
     if (h?.holdId && !isBookedRef.current) {
       holdRef.current = null
-      const blob = new Blob([JSON.stringify({ hold_id: h.holdId })], { type: 'application/json' })
-      navigator.sendBeacon(`${import.meta.env.VITE_API_URL}/api/bookings/release_hold`, blob)
+      const url = `${import.meta.env.VITE_API_URL}/api/bookings/release_hold`
+      const payload = JSON.stringify({ hold_id: h.holdId })
+      try {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {
+          const blob = new Blob([payload], { type: 'application/json' })
+          navigator.sendBeacon(url, blob)
+        })
+      } catch {
+        const blob = new Blob([payload], { type: 'application/json' })
+        navigator.sendBeacon(url, blob)
+      }
     }
   }, [])
 
@@ -315,47 +339,110 @@ export default function BookingFlow() {
     fetchService()
   }, [serviceId])
 
-  // Fetch Month Availability whenever calendar month or service changes
-  useEffect(() => {
-    async function fetchMonthData() {
-      if (!serviceId) return
-      const year = currentCalendarMonth.getFullYear()
-      const month = currentCalendarMonth.getMonth() + 1
-      try {
-        const res = await api.get(`/api/bookings/month-availability?service_id=${serviceId}&year=${year}&month=${month}`)
-        if (res.data) {
-          setMonthAvailability(res.data)
-        }
-      } catch (e) {
-        console.error('Failed to load month availability', e)
+  const fetchMonthAvailability = useCallback(async (targetMonth = currentMonthRef.current) => {
+    if (!serviceId || !targetMonth) return
+    const year = targetMonth.getFullYear()
+    const month = targetMonth.getMonth() + 1
+    try {
+      const res = await api.get(`/api/bookings/month-availability?service_id=${serviceId}&year=${year}&month=${month}`)
+      if (res.data) {
+        setMonthAvailability(res.data)
       }
+    } catch (e) {
+      console.error('Failed to load month availability', e)
     }
-    fetchMonthData()
-  }, [serviceId, currentCalendarMonth])
+  }, [serviceId])
 
-  // Fetch slot availability when date changes
-  useEffect(() => {
-    async function fetchAvailability() {
-      if (!formData.date || !serviceId) return
+  const fetchDateAvailability = useCallback(async (targetDate = selectedDateRef.current, { silent = false } = {}) => {
+    if (!targetDate || !serviceId) return
+    if (!silent) {
       setFetchingAvailability(true)
       setScreenError(null)
-      try {
-        const { data } = await api.get(`/api/bookings/availability?service_id=${serviceId}&date=${formData.date}`)
-        setAvailability(data)
+    }
+    try {
+      const { data } = await api.get(`/api/bookings/availability?service_id=${serviceId}&date=${targetDate}`)
+      setAvailability(data)
 
-        const sessions = Object.keys(data)
-        if (sessions.length > 0 && (!formData.session || !sessions.includes(formData.session))) {
-          const firstAvail = sessions.find(s => data[s] > 0) || sessions[0]
-          setFormData(f => ({ ...f, session: firstAvail }))
-        }
-      } catch (e) {
+      const sessions = Object.keys(data)
+      const currentSess = selectedSessionRef.current
+      if (sessions.length > 0 && (!currentSess || !sessions.includes(currentSess) || (data[currentSess] <= 0 && sessions.some(s => data[s] > 0)))) {
+        const firstAvail = sessions.find(s => data[s] > 0) || sessions[0]
+        setFormData(f => ({ ...f, session: firstAvail }))
+      }
+    } catch (e) {
+      if (!silent) {
         setScreenError('Failed to fetch real-time session availability for this date.')
-      } finally {
+      }
+    } finally {
+      if (!silent) {
         setFetchingAvailability(false)
       }
     }
-    fetchAvailability()
-  }, [formData.date, serviceId])
+  }, [serviceId])
+
+  const refreshLiveAvailability = useCallback(async ({ silent = true } = {}) => {
+    await Promise.all([
+      fetchMonthAvailability(currentMonthRef.current),
+      selectedDateRef.current ? fetchDateAvailability(selectedDateRef.current, { silent }) : Promise.resolve(),
+    ])
+  }, [fetchMonthAvailability, fetchDateAvailability])
+
+  const handleHoldExpired = useCallback(async (expiredHold) => {
+    if (!expiredHold?.holdId || isBookedRef.current) return
+    holdRef.current = null
+    setCustomLeaveOpen(false)
+    if (blocker.state === 'blocked') {
+      blocker.reset()
+    }
+    try {
+      await api.post('/api/bookings/release_hold', { hold_id: expiredHold.holdId })
+    } catch (e) {
+      console.error('Failed to release expired hold', e)
+    }
+    setStep(1)
+    setScreenError('Your 10-minute slot hold ended without payment, so the slot has been released and is available again.')
+    toast.info('Slot hold expired — the slot is available again.')
+    await refreshLiveAvailability({ silent: true })
+  }, [blocker, refreshLiveAvailability])
+
+  // Fetch Month Availability whenever calendar month or service changes
+  useEffect(() => {
+    fetchMonthAvailability(currentCalendarMonth)
+  }, [fetchMonthAvailability, currentCalendarMonth])
+
+  // Fetch slot availability when selected date changes
+  useEffect(() => {
+    if (formData.date) {
+      fetchDateAvailability(formData.date, { silent: false })
+    }
+  }, [formData.date, fetchDateAvailability])
+
+  // Real-time calendar & slot availability sync on Step 1 (no page refresh needed)
+  useEffect(() => {
+    if (step !== 1 || !serviceId) return
+
+    refreshLiveAvailability({ silent: true })
+
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshLiveAvailability({ silent: true })
+      }
+    }, 3000)
+
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshLiveAvailability({ silent: true })
+      }
+    }
+    window.addEventListener('focus', handleVisibleOrFocus)
+    document.addEventListener('visibilitychange', handleVisibleOrFocus)
+
+    return () => {
+      clearInterval(pollInterval)
+      window.removeEventListener('focus', handleVisibleOrFocus)
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus)
+    }
+  }, [step, serviceId, refreshLiveAvailability])
 
   if (!session) {
     return (
@@ -553,7 +640,7 @@ export default function BookingFlow() {
         serverNow: data.server_now,
       }
       holdRef.current = nextHold
-      setHold(nextHold)
+      setHold(nextHold, handleHoldExpired)
       setStep(2)
     } catch (err) {
       const detail = err.response?.data?.detail
@@ -562,10 +649,20 @@ export default function BookingFlow() {
         : detail || 'This slot is no longer available. Please select another date or session.'
       setScreenError(msg)
       toast.error(msg)
+      await refreshLiveAvailability({ silent: true })
     } finally {
       setLoading(false)
     }
   }
+
+  const handleBackToStep1 = useCallback(async () => {
+    setLoading(true)
+    setScreenError(null)
+    await releaseHoldAsync()
+    setStep(1)
+    await refreshLiveAvailability({ silent: false })
+    setLoading(false)
+  }, [releaseHoldAsync, refreshLiveAvailability])
 
   const handlePay = async () => {
     setScreenError(null)
@@ -601,7 +698,7 @@ export default function BookingFlow() {
             ...hold,
             expiresAt: extRes.data.expires_at,
             serverNow: extRes.data.server_now,
-          })
+          }, handleHoldExpired)
         }
       } catch (e) {}
 
@@ -661,6 +758,13 @@ export default function BookingFlow() {
       setLoading(false)
     }
   }
+
+  const selectedSessionAvailable =
+    formData.date && availability && formData.session
+      ? availability[formData.session]
+      : null
+  const isSelectedSlotUnavailable =
+    typeof selectedSessionAvailable === 'number' && selectedSessionAvailable <= 0
 
   const operatingDaysText = serviceDetails?.available_days && serviceDetails.available_days.length < 7
     ? serviceDetails.available_days.map(d => DAY_NAMES[d]).join(', ')
@@ -960,12 +1064,18 @@ export default function BookingFlow() {
 
                           <div className="surface-tile rounded-xl p-3.5 text-xs sm:text-[13px] space-y-1">
                             <p className="font-semibold text-[var(--ink)]">
-                              {formData.date ? 'Slot Ready to Lock' : 'Pick an Available Date'}
+                              {!formData.date
+                                ? 'Pick an Available Date'
+                                : isSelectedSlotUnavailable
+                                ? 'Slot Currently Held / Booked'
+                                : 'Slot Ready to Lock'}
                             </p>
                             <p className="text-[var(--ink-secondary)] leading-relaxed">
-                              {formData.date
-                                ? `Continuing holds ${formData.session} on ${format(new Date(formData.date), 'dd MMM yyyy')} for 10 minutes while you enter devotee details.`
-                                : 'Tap any green date on the calendar to load live session availability and unlock the timing selector.'}
+                              {!formData.date
+                                ? 'Tap any green date on the calendar to load live session availability and unlock the timing selector.'
+                                : isSelectedSlotUnavailable
+                                ? `${formData.session} on ${format(new Date(formData.date), 'dd MMM yyyy')} is currently booked or held by another devotee. Pick another slot or wait if they exit.`
+                                : `Continuing holds ${formData.session} on ${format(new Date(formData.date), 'dd MMM yyyy')} for 10 minutes while you enter devotee details.`}
                             </p>
                           </div>
 
@@ -1002,7 +1112,7 @@ export default function BookingFlow() {
                           <button
                             type="button"
                             onClick={handlePlaceHold}
-                            disabled={loading || fetchingAvailability || !formData.date || !formData.session || (isOnlineArchanai && !onlineArchanaiAck)}
+                            disabled={loading || fetchingAvailability || !formData.date || !formData.session || isSelectedSlotUnavailable || (isOnlineArchanai && !onlineArchanaiAck)}
                             className="pressable w-full py-3 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm sm:text-base font-semibold shadow-sm disabled:opacity-50 flex justify-center items-center gap-2 cursor-pointer"
                           >
                             {loading ? (
@@ -1344,8 +1454,9 @@ export default function BookingFlow() {
                     <div className="flex gap-3 pt-1">
                       <button
                         type="button"
-                        onClick={() => setStep(1)}
-                        className="pressable flex-1 py-2.5 rounded-xl bg-[var(--surface-subtle)] surface-hairline text-[var(--ink)] text-sm font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                        onClick={handleBackToStep1}
+                        disabled={loading}
+                        className="pressable flex-1 py-2.5 rounded-xl bg-[var(--surface-subtle)] surface-hairline text-[var(--ink)] text-sm font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
                       >
                         <ChevronLeft size={16} aria-hidden="true" />
                         <span>Change Date</span>
