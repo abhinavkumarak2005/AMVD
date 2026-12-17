@@ -1,20 +1,31 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { Phone, Search, RotateCcw } from 'lucide-react'
+import { useSearchParams, Link } from 'react-router-dom'
+import { Phone, Search, RotateCcw, LayoutGrid, List, ChevronDown, ArrowRight } from 'lucide-react'
 import Header from '../components/layout/Header'
 import Footer from '../components/layout/Footer'
 import ServiceCard from '../components/booking/ServiceCard'
 import templeIcon from '../assets/temple.png'
 import { TEMPLE_INFO } from '../lib/templeConfig'
-import { formatCategory } from '../lib/formatters'
+import { formatAdvanceDays, formatCategory } from '../lib/formatters'
 
 export default function Services() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [activeCategory, setActiveCategory] = useState('All')
   const [query, setQuery] = useState('')
+  const [viewMode, setViewMode] = useState('bento')
+  const [expandedIds, setExpandedIds] = useState(() => new Set())
   const [catalogue, setCatalogue] = useState([])
   const [categories, setCategories] = useState(['All'])
   const [loading, setLoading] = useState(true)
+
+  const toggleExpanded = (id) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   useEffect(() => {
     async function fetchServices() {
@@ -119,12 +130,47 @@ export default function Services() {
                 Select a pooja or seva, review session timings and advance booking rules, and reserve your slot online.
               </p>
             </div>
-            {!loading && (
-              <div className="inline-flex items-center gap-2 self-start sm:self-auto rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] surface-hairline tabular-nums">
-                <strong className="font-semibold text-[var(--ink)]">{filtered.length}</strong>
-                <span>{filtered.length === 1 ? 'seva shown' : 'sevas shown'}</span>
+            <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+              {!loading && (
+                <div className="inline-flex items-center gap-2 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] surface-hairline tabular-nums">
+                  <strong className="font-semibold text-[var(--ink)]">{filtered.length}</strong>
+                  <span>{filtered.length === 1 ? 'seva shown' : 'sevas shown'}</span>
+                </div>
+              )}
+
+              <div
+                role="group"
+                aria-label="Services layout view"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-muted)] p-1 surface-hairline"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewMode('bento')}
+                  aria-pressed={viewMode === 'bento'}
+                  className={`pressable inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-all cursor-pointer ${
+                    viewMode === 'bento'
+                      ? 'bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-sm'
+                      : 'font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <LayoutGrid size={13} aria-hidden="true" />
+                  <span>Bento</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  aria-pressed={viewMode === 'list'}
+                  className={`pressable inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-all cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-sm'
+                      : 'font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <List size={13} aria-hidden="true" />
+                  <span>List</span>
+                </button>
               </div>
-            )}
+            </div>
           </div>
         </section>
 
@@ -224,6 +270,93 @@ export default function Services() {
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Reset Filters</span>
             </button>
+          </div>
+        ) : viewMode === 'list' ? (
+          <div className="surface-card rounded-[22px] divide-y divide-[var(--border-subtle)] overflow-hidden">
+            {filtered.map((svc) => {
+              const isExpanded = expandedIds.has(svc.id)
+              const isOnline = (svc.name || '').toLowerCase().includes('online')
+              return (
+                <div key={svc.id} className="transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => toggleExpanded(svc.id)}
+                    aria-expanded={isExpanded}
+                    aria-controls={`seva-list-detail-${svc.id}`}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-[var(--surface-subtle)]/80 transition-colors cursor-pointer"
+                  >
+                    <span className="font-serif text-base sm:text-[17px] font-bold text-[var(--ink)] leading-snug">
+                      {svc.name}
+                    </span>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="inline-flex items-center rounded-full bg-emerald-600/12 px-3 py-1 text-xs sm:text-sm font-semibold text-emerald-800 tabular-nums">
+                        ₹{Number(svc.price).toLocaleString('en-IN')}
+                      </span>
+                      <ChevronDown
+                        size={16}
+                        aria-hidden="true"
+                        className={`text-[var(--ink-muted)] transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-[var(--ink)]' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div
+                      id={`seva-list-detail-${svc.id}`}
+                      className="px-5 pb-4 pt-1 bg-[var(--surface-subtle)]/50 border-t border-[var(--border-subtle)] space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5 surface-hairline">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Session
+                          </span>
+                          <span className="mt-0.5 block text-xs font-semibold text-[var(--ink)] leading-snug">
+                            {svc.session}
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5 surface-hairline">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Max Persons
+                          </span>
+                          <span className="mt-0.5 block text-xs font-semibold text-[var(--ink)] tabular-nums">
+                            {svc.maxPersons}
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5 surface-hairline">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Book Ahead
+                          </span>
+                          <span className="mt-0.5 block text-xs font-semibold text-[var(--ink)] tabular-nums">
+                            {formatAdvanceDays(svc.advanceDays)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center rounded-full bg-[var(--ink)] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                            {svc.category}
+                          </span>
+                          <span className="text-xs font-medium text-[var(--ink-muted)]">
+                            {isOnline ? 'Performed in absentia' : 'Temple counter seva'}
+                          </span>
+                        </div>
+
+                        <Link
+                          to={`/book/${svc.id}`}
+                          className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-1.5 text-xs font-semibold text-white shadow-sm whitespace-nowrap"
+                        >
+                          <span>Book Now</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">

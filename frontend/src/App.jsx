@@ -23,6 +23,7 @@ import AuthModal from './components/layout/AuthModal'
 import NoticeBanner from './components/layout/NoticeBanner'
 import Donations from './pages/Donations'
 import TypesOfGanesha from './pages/TypesOfGanesha'
+import ItTeam from './pages/ItTeam'
 import NotFound from './pages/NotFound'
 import { PrivacyPolicy, TermsAndConditions, RefundPolicy, FaqsPage } from './pages/PolicyPages'
 
@@ -31,6 +32,7 @@ const ROUTE_TITLES = {
   '/services': 'Pooja & Seva Services | Arulmigu Manakula Vinayagar Devasthanam',
   '/types-of-ganesha': 'Types of Ganesha | Arulmigu Manakula Vinayagar Devasthanam',
   '/donations': 'e-Hundi Donations | Arulmigu Manakula Vinayagar Devasthanam',
+  '/it-team': 'IT Team | Arulmigu Manakula Vinayagar Devasthanam',
   '/faqs': 'Frequently Asked Questions | Arulmigu Manakula Vinayagar Devasthanam',
   '/privacy-policy': 'Privacy Policy | Arulmigu Manakula Vinayagar Devasthanam',
   '/terms-and-conditions': 'Terms & Conditions | Arulmigu Manakula Vinayagar Devasthanam',
@@ -139,6 +141,7 @@ const router = createBrowserRouter(
       <Route path="/" element={<Landing />} />
       <Route path="/services" element={<Services />} />
       <Route path="/types-of-ganesha" element={<TypesOfGanesha />} />
+      <Route path="/it-team" element={<ItTeam />} />
       <Route path="/book/:serviceId" element={<BookingFlow />} />
       <Route path="/booking/success" element={<BookingSuccess />} />
       <Route path="/donations" element={<Donations />} />

@@ -13,6 +13,7 @@ const NAV_LINKS = [
   { label: 'Gallery', href: '/#gallery' },
   { label: 'FAQ', href: '/#faq' },
   { label: 'Donations', href: '/donations' },
+  { label: 'IT Team', href: '/it-team' },
   { label: 'Contact Us', href: '/#contact' },
 ]
 
